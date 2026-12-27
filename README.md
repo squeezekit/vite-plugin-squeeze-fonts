@@ -83,6 +83,16 @@ npx skills sync --include @squeezekit/vite-plugin-squeeze-fonts
 
 There is also an [llms.txt](llms.txt) with a short summary and links to all documentation.
 
+## Roadmap
+
+Ideas for the next versions. They have no dates yet, and the order can change. If you need one of them, or something else, please [open an issue](https://github.com/squeezekit/vite-plugin-squeeze-fonts/issues).
+
+- **Icon fonts.** Keep only the icons that your project uses.
+- **Preload links.** Add them for the fonts that a page needs first. Today the plugin only corrects the links that you wrote.
+- **An `app` option** for mobile apps, as in [`squeezeImages()`](https://github.com/squeezekit/vite-plugin-squeeze-images/blob/main/docs/options.md#app): one file for each font, and no originals in the app.
+- **Fonts that scripts load**, with `new FontFace()` or with a game engine.
+- **Color fonts.** Divide them too, so that a page does not load all emoji to show one.
+
 ## Contributing
 
 Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
