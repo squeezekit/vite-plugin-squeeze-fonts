@@ -1,0 +1,196 @@
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
+import { MARKER, builtUrl, replaceStylesheets, sourceFinder, textOf, updateMetadata } from '@squeezekit/core'
+import type { Plugin, ResolvedConfig } from 'vite'
+import { createContext, type Context } from './context.ts'
+import { replacePreloads, replaceStyles, stylesIn } from './html.ts'
+import { NAME, resolveOptions, type FontOptions } from './options.ts'
+import { Report } from './report.ts'
+import { FONT_FILE, Stylesheets, markFonts, type Output } from './stylesheets.ts'
+
+export type { AxisLimit, CharacterMode, FamilyOptions, FontOptions, LocalFont } from './options.ts'
+
+/** Characters that the output contains, but that a font lost. */
+function lost(texts: string[], removed: ReadonlySet<number>): string[] {
+  const found = new Set<string>()
+  if (removed.size === 0) return []
+  for (const text of texts) {
+    for (const char of text) if (char > '\u007f' && removed.has(char.codePointAt(0)!)) found.add(char)
+  }
+  return [...found].toSorted()
+}
+
+/**
+ * Makes web fonts smaller at build time. Works on the `@font-face` rules you already have:
+ * writes WOFF2, puts the characters that your site needs into a first file, and adds
+ * fallback fonts that do not move the page. Nothing changes in dev.
+ *
+ * @example
+ * import { defineConfig } from 'vite'
+ * import squeezeFonts from '@squeezekit/vite-plugin-squeeze-fonts'
+ *
+ * export default defineConfig({
+ *   plugins: [squeezeFonts()],
+ * })
+ */
+export function squeezeFonts(options: FontOptions = {}): Plugin[] {
+  const resolved = resolveOptions(options)
+  if (resolved.disabled) return []
+
+  let config: ResolvedConfig
+  let report: Report
+  /** One for each environment of a build. It is only created when there are fonts. */
+  const contexts = new Map<string, Promise<Context>>()
+  const contextOf = (environment: string): Promise<Context> => {
+    let context = contexts.get(environment)
+    if (!context) {
+      const outDirs = [config, ...Object.values(config.environments)].map(({ build }) => build.outDir)
+      context = createContext(resolved, config, report, outDirs)
+      contexts.set(environment, context)
+    }
+    return context
+  }
+
+  const css: Plugin = {
+    name: `${NAME}:css`,
+    apply: 'build',
+    configResolved(final) {
+      config = final
+      report = new Report(final.root, final.logger, resolved.report)
+    },
+    buildStart() {
+      // In watch mode, the text of the site can change between two builds.
+      contexts.delete(this.environment.name)
+    },
+    transform: {
+      filter: {
+        id: {
+          include: /\.(?:css|scss|sass|less|styl|stylus|pcss|postcss|sss)(?:$|\?)|[?&]inline-css\b/,
+          exclude: /[?&](?:inline|raw|url)(?:$|[&=])/,
+        },
+        code: /@font-face/i,
+      },
+      async handler(code) {
+        if (this.environment.config.consumer === 'server') return undefined
+        const { id } = await contextOf(this.environment.name)
+        const marked = markFonts(code, id, (reference) => this.getFileName(reference))
+        return marked === code ? undefined : { code: marked, map: null }
+      },
+    },
+  }
+
+  const output: Plugin = {
+    name: `${NAME}:output`,
+    apply: 'build',
+    enforce: 'post',
+    async generateBundle(_, bundle) {
+      // Without fonts, nothing asked for the context.
+      if (this.environment.config.consumer === 'server' || !contexts.has(this.environment.name)) return
+      const context = await contextOf(this.environment.name)
+      const sheets = new Stylesheets(context)
+      const sourceOf = sourceFinder(bundle, config, FONT_FILE)
+      const replaced = new Map<string, Set<string>>()
+      const sources = new Map<string, string>()
+      const outputFor = (fileName: string): Output => ({
+        fileName,
+        sourceOf,
+        emit: async (name, file) => {
+          const source = await readFile(file)
+          const added = this.getFileName(this.emitFile({ type: 'asset', name, source }))
+          return { name: added, url: builtUrl(config, added, fileName) }
+        },
+        replaced(name, source, by) {
+          replaced.set(name, new Set([...(replaced.get(name) ?? []), ...by]))
+          sources.set(name, source)
+        },
+      })
+
+      const styles = new Map<string, string>()
+      const pages = new Map<string, string>()
+      const scripts: string[] = []
+      for (const [fileName, file] of Object.entries(bundle)) {
+        if (file.type === 'chunk') {
+          if (file.code.includes(MARKER)) scripts.push(fileName)
+        } else if (fileName.endsWith('.css')) styles.set(fileName, textOf(file.source))
+        else if (fileName.endsWith('.html')) pages.set(fileName, textOf(file.source))
+      }
+      /** Runs step 2 for the stylesheets inside of a script. */
+      const inScript = async (
+        fileName: string,
+        change: (css: string) => Promise<string>,
+      ): Promise<string> => {
+        const file = bundle[fileName]
+        const code = file?.type === 'chunk' ? file.code : ''
+        return replaceStylesheets(code, this.parse(code), context.id, change)
+      }
+
+      const all: string[] = []
+      const read = async (text: string, fileName: string): Promise<void> => {
+        all.push(text)
+        await sheets.read(text, outputFor(fileName))
+      }
+      for (const [fileName, text] of styles) await read(text, fileName)
+      for (const [fileName, html] of pages) for (const text of stylesIn(html)) await read(text, fileName)
+      for (const fileName of scripts) {
+        await inScript(fileName, async (text) => {
+          await read(text, fileName)
+          return text
+        })
+      }
+      sheets.prepare(all)
+
+      const write = (text: string, fileName: string): string => sheets.write(text, outputFor(fileName))
+      const update = (fileName: string, text: string): void => {
+        const file = bundle[fileName]
+        if (file?.type === 'asset') file.source = text
+      }
+      for (const [fileName, text] of styles) update(fileName, write(text, fileName))
+      for (const [fileName, html] of pages) {
+        const changed = replaceStyles(html, (text) => (all.includes(text) ? write(text, fileName) : text))
+        const page = replacePreloads(changed, { fileName, sourceOf }, (name) => {
+          const names = replaced.get(name)
+          return names && ([...names][0] ?? false)
+        })
+        pages.set(fileName, page)
+        update(fileName, page)
+      }
+      for (const fileName of scripts) {
+        const file = bundle[fileName]
+        const code = await inScript(fileName, async (text) => write(text, fileName))
+        if (file?.type === 'chunk') file.code = code
+      }
+      updateMetadata(bundle, replaced, this.environment.config.build)
+
+      const chunks = Object.values(bundle).flatMap((file) => (file.type === 'chunk' ? [file] : []))
+      for (const [name, source] of sources) {
+        const base = path.posix.basename(name)
+        const users = [...chunks.map(({ fileName, code }) => [fileName, code] as const), ...pages]
+        const by = users.filter(([, text]) => text.includes(base)).map(([fileName]) => fileName)
+        if (by.length > 0) report.alsoUsed(source, by)
+      }
+      const texts = [...chunks.map(({ code }) => code), ...pages.values()]
+      const families = [...sheets.families].flatMap(({ name, removed }) => {
+        const characters = lost(texts, removed)
+        return characters.length > 0 ? [{ name, characters }] : []
+      })
+      if (families.length > 0) {
+        const characters = new Set(families.flatMap((family) => family.characters))
+        report.removed(
+          families.map(({ name }) => name),
+          [...characters].toSorted(),
+        )
+      }
+      const known = [...sheets.families].map(({ name }) => name)
+      for (const [key, { name }] of resolved.families) {
+        if (!known.some((family) => family.toLowerCase() === key)) report.unknownFamily(name, known)
+      }
+    },
+    closeBundle() {
+      report.print()
+    },
+  }
+
+  return [css, output]
+}
+
+export default squeezeFonts

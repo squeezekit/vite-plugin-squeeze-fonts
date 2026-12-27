@@ -1,0 +1,25 @@
+# @squeezekit/vite-plugin-squeeze-fonts
+
+> A Vite plugin that makes web fonts smaller at build time. It writes WOFF2, puts the characters that a site needs into a first file and all others into a second one, and adds fallback fonts that do not move the page. It works with plain `@font-face` rules and font packages such as Fontsource.
+
+Install it with `npm install -D @squeezekit/vite-plugin-squeeze-fonts` and add `squeezeFonts()` to `plugins` in `vite.config.ts`. It needs Vite 8 or later and Node.js 26 or later, and works without options.
+
+Important details:
+
+- No characters are lost by default. `characters: 'used'` removes those that the files of the project do not use, so never set it on a site that shows names or texts of users.
+- The letters of the languages in `<html lang="…">` are always in the first file. `languages: ['tr', 'en']` sets them.
+- It works with CSS, Sass, Tailwind CSS and `<style>` in HTML files. Fonts that a script loads with `new FontFace()` stay as they are.
+- Text on a canvas needs `document.fonts.load()` with the text, or `characters: 'all'`.
+- `vite dev` uses the original fonts.
+- Settings go into the plugin options or `SQUEEZEKIT_FONT_*` environment variables. There are no command line flags.
+- The license is BUSL-1.1, not an open source license. The plugin is free for people and companies with up to US $500,000 a year and up to 50 people. Larger companies need a [license](https://github.com/squeezekit/vite-plugin-squeeze-images/blob/main/docs/license.md), from US $49 a month. A bundle covers all SqueezeKit packages, from US $99 a month.
+
+## Documentation
+
+- [Options](docs/options.md): every option with type, default and example, and the environment variables
+- [How it works](docs/how-it-works.md): the build steps, and what to know about browsers and limits
+
+## Optional
+
+- [Skill for coding assistants](skills/squeezekit-font/SKILL.md): step-by-step instructions, included in the npm package and linked with `npx skills sync --include @squeezekit/vite-plugin-squeeze-fonts`
+- [Changelog](CHANGELOG.md)
