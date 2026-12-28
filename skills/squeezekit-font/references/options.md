@@ -186,6 +186,25 @@ The plugin only adds a link when it is sure that a page needs the font:
 
 The report says which pages have no link, and why. Pages that a framework writes, for example SvelteKit, are not HTML files of the build. [They need another way](how-it-works.md#html-from-frameworks).
 
+### `scripts`
+
+**Type:** `boolean | 'auto'`\
+**Default:** `'auto'`
+
+What happens with fonts that scripts import, for `new FontFace()` or a game engine. A script gets one URL, so such a font stays one file and only becomes WOFF2.
+
+- `'auto'` changes a font when its script gives it to the browser, or to an engine that does: Phaser, PixiJS, Excalibur or Kaplay.
+- `true` changes all of them. Some libraries, such as opentype.js and troika-three-text, cannot read WOFF2. Leave their fonts out with [`exclude`](#exclude).
+- `false` changes none of them.
+
+```ts
+import squeezeFonts from '@squeezekit/vite-plugin-squeeze-fonts'
+
+squeezeFonts({ scripts: true, exclude: 'src/3d/*.ttf' })
+```
+
+With `'auto'`, a font that cannot be read only gives a warning, also with [`onError: 'fail'`](#onerror). [Fonts in scripts](how-it-works.md#fonts-in-scripts) explains how the plugin decides, and what it saves.
+
 ### `cacheDir`
 
 **Type:** `string`\

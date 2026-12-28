@@ -8,6 +8,15 @@ interface Entry {
   before: number
   first: number
   rest: number
+  /** The path of the first file. */
+  file?: string
+}
+
+/** The new file of a font that a script loads. */
+interface ScriptEntry {
+  before: number
+  bytes: number
+  file: string
 }
 
 const listOf = (names: string[]): string =>
@@ -28,6 +37,8 @@ function alsoCopied(files: Map<string, number>): string {
 /** Collects what happened during a build and prints it once at the end. */
 export class Report extends Messages {
   readonly #fonts = new Map<string, Entry>()
+  /** Fonts that scripts load. The same font can be in a stylesheet as well. */
+  readonly #scripts = new Map<string, ScriptEntry>()
   readonly #notes = new Map<string, string>()
   /** The icons in the first file of each icon font. */
   readonly #icons = new Map<string, IconCount & { before: number; first: number }>()
@@ -50,6 +61,35 @@ export class Report extends Messages {
   /** `first` is what every visitor loads, and `rest` only comes with rare characters. */
   optimized(file: string, entry: Entry): void {
     this.#fonts.set(this.relative(file), entry)
+  }
+
+  /** A font that a script loads. Several scripts can load it in different ways, and the largest file counts. */
+  inScript(file: string, entry: ScriptEntry): void {
+    const name = this.relative(file)
+    if ((this.#scripts.get(name)?.bytes ?? 0) < entry.bytes) this.#scripts.set(name, entry)
+  }
+
+  /** A font that stays as it is, because nobody knows if WOFF2 works there. */
+  unclearScript(file: string, by: string[], parsers: string[]): void {
+    const name = this.relative(file)
+    if (parsers.length > 0) {
+      this.skipped(listOf(by), name, `${listOf(parsers)} could load it, and cannot read WOFF2`)
+      return
+    }
+    this.note(
+      `script ${file}`,
+      `${name} stays as it is for ${listOf(by)}, because the plugin cannot see what loads it. ` +
+        'If that is a browser or a game engine, "scripts: true" makes it smaller.',
+    )
+  }
+
+  /** Fonts that only `scripts: true` changed, next to a library that cannot read them. */
+  riskyScripts(files: string[], parsers: string[]): void {
+    const names = files.map((file) => this.relative(file))
+    this.warn(
+      `"scripts: true" made ${listOf(names)} WOFF2, and ${listOf(parsers)} cannot read that. ` +
+        'If a font is for such a library, add it to "exclude".',
+    )
   }
 
   /** One file can have several rules, and some only use a part of it. The largest part counts. */
@@ -83,6 +123,8 @@ export class Report extends Messages {
 
   /** The original is loaded as well, because something else than CSS refers to it. */
   alsoUsed(file: string, by: string[]): void {
+    // There is already a note that says how to change this.
+    if (this.#notes.has(`script ${file}`)) return
     this.note(
       file,
       `${this.relative(file)} is also used by ${listOf(by)}, which still loads the original file.`,
@@ -151,6 +193,29 @@ export class Report extends Messages {
     )
   }
 
+  /** All fonts by their name, with what stylesheets and scripts load. */
+  #entries(): [file: string, entry: Entry][] {
+    const names = [...new Set([...this.#fonts.keys(), ...this.#scripts.keys()])].toSorted()
+    return names.map((name) => {
+      const entry = this.#fonts.get(name)
+      const script = this.#scripts.get(name)
+      const { before } = entry ?? script!
+      // In one piece, both get the same file.
+      const more = script && script.file !== entry?.file ? script.bytes : 0
+      return [name, { before, first: (entry?.first ?? 0) + more, rest: entry?.rest ?? 0 }]
+    })
+  }
+
+  /** What a script loads of a font that a stylesheet has too. */
+  #scriptPart(file: string): string {
+    const [entry, script] = [this.#fonts.get(file), this.#scripts.get(file)]
+    if (!script) return ''
+    if (!entry) return ', for a script'
+    return entry.file === script.file
+      ? ', also for a script'
+      : `, with ${formatBytes(script.bytes)} for a script`
+  }
+
   /** Removed icons are always worth a line, so that nobody wonders where they are. */
   #iconLines(): string[] {
     return [...this.#icons]
@@ -180,11 +245,12 @@ export class Report extends Messages {
     if (this.level !== false && this.#copied.size > 0) this.warn(alsoCopied(this.#copied))
     if (
       this.level !== false &&
-      this.#fonts.size + this.reasons.size + preloads.length + this.#notes.size > 0
+      this.#fonts.size + this.#scripts.size + this.reasons.size + preloads.length + this.#notes.size > 0
     ) {
-      const entries = [...this.#fonts].toSorted(([a], [b]) => (a < b ? -1 : 1))
+      const entries = this.#entries()
       const lines: string[] = []
-      const sum = (key: keyof Entry): number => entries.reduce((total, [, entry]) => total + entry[key], 0)
+      const sum = (key: 'before' | 'first' | 'rest'): number =>
+        entries.reduce((total, [, entry]) => total + entry[key], 0)
       if (entries.length > 0) {
         const [before, first, rest] = [sum('before'), sum('first'), sum('rest')]
         const saved = Math.round((1 - first / before) * 100)
@@ -198,7 +264,10 @@ export class Report extends Messages {
       if (this.level === 'verbose') {
         for (const [file, { before, first, rest }] of entries) {
           const icons = this.#icons.get(file)
-          const more = (rest > 0 ? ` + ${formatBytes(rest)}` : '') + (icons ? `, ${iconCount(icons)}` : '')
+          const more =
+            (rest > 0 ? ` + ${formatBytes(rest)}` : '') +
+            (icons ? `, ${iconCount(icons)}` : '') +
+            this.#scriptPart(file)
           lines.push(`  ${file}  ${formatBytes(before)} -> ${formatBytes(first)}${more}`)
           if (icons?.names.length) lines.push(`    ${icons.names.join(', ')}`)
         }
@@ -211,6 +280,7 @@ export class Report extends Messages {
         this.info(lines.join('\n'))
     }
     this.#fonts.clear()
+    this.#scripts.clear()
     this.#notes.clear()
     this.#icons.clear()
     this.#copied.clear()

@@ -107,10 +107,11 @@ export async function createContext(
     ? await scanProject({ root, content: options.content, skip: [...outDirs, config.cacheDir, dir] })
     : { text: '', languages: [], files: [] }
 
-  // `preload` only changes HTML files, whose names stay the same.
+  // `preload` only changes HTML files, whose names stay the same. `scripts` does not change any CSS.
   const {
     app,
     preload: _____,
+    scripts: ______,
     concurrency: _,
     cacheDir: __,
     onError: ___,

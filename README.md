@@ -35,6 +35,7 @@ It needs Vite 8 or later (or Vite+) and Node.js 26 or later.
 - **Keeps the page still.** Until the web font is there, visitors see a font of their computer that is stretched to the same size.
 - **Divides icon fonts.** Pages with Font Awesome or Bootstrap Icons only load the icons that you use. With [`icons: 'used'`](docs/options.md#icons), Material Symbols shrinks as well, from 4 MB to 13 kB for ten icons.
 - **Loads fonts early.** With [`preload: true`](docs/options.md#preload), each HTML file gets links for the fonts that its first text needs, so text gets its own font sooner.
+- **Knows scripts and games.** Fonts for `new FontFace()`, Phaser, PixiJS, Excalibur and Kaplay become WOFF2 too, [with all characters](docs/how-it-works.md#fonts-in-scripts).
 - **Knows mobile apps.** With [`app: true`](docs/options.md#app), each font is one file in your Capacitor app, without the original.
 
 It works with CSS, Sass, Tailwind CSS, `<style>` in HTML files and packages such as Fontsource. `vite dev` uses the original fonts.
@@ -90,7 +91,6 @@ There is also an [llms.txt](llms.txt) with a short summary and links to all docu
 
 Ideas for the next versions. They have no dates yet, and the order can change. If you need one of them, or something else, please [open an issue](https://github.com/squeezekit/vite-plugin-squeeze-fonts/issues).
 
-- **Fonts that scripts load**, with `new FontFace()` or with a game engine.
 - **Color fonts.** Divide them too, so that a page does not load all emoji to show one.
 
 ## Contributing

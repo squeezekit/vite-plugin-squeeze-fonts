@@ -437,7 +437,7 @@ describe('preloads', () => {
       'index.html': page('<script type="module" src="/main.js"></script>', 'tr'),
       'main.js': "import url from './test.ttf?url'\ndocument.title = url",
     })
-    const { build, messages } = await fixture(files)
+    const { build, messages } = await fixture(files, { scripts: false })
     await build()
     expect(messages.join('\n')).toMatch(/test\.ttf is also used by assets\/index-[\w-]+\.js/)
   })

@@ -16,6 +16,7 @@ import { classNames, iconPattern, iconRules, namedInOutput } from './icons.ts'
 import { NAME, resolveOptions, type FontOptions } from './options.ts'
 import { addPreloads, finishedBuild, isInside } from './preload.ts'
 import { Report } from './report.ts'
+import { scriptFonts } from './scripts.ts'
 import { ANY_FONT_FILE, FONT_FILE, Stylesheets, markFonts, type Output } from './stylesheets.ts'
 import { takeStyles, wordsIn } from './words.ts'
 
@@ -34,7 +35,8 @@ function lost(texts: string[], removed: ReadonlySet<number>): string[] {
 /**
  * Makes web fonts smaller at build time. Works on the `@font-face` rules you already have:
  * writes WOFF2, puts the characters that your site needs into a first file, and adds
- * fallback fonts that do not move the page. Nothing changes in dev.
+ * fallback fonts that do not move the page. Fonts that scripts give to the browser become
+ * WOFF2 too. Nothing changes in dev.
  *
  * @example
  * import { defineConfig } from 'vite'
@@ -64,6 +66,16 @@ export function squeezeFonts(options: FontOptions = {}): Plugin[] {
     }
     return context
   }
+
+  const scripts = resolved.scripts
+    ? scriptFonts(
+        resolved,
+        () => config,
+        () => report,
+        // Servers need the same URLs as browsers.
+        () => contextOf('client'),
+      )
+    : undefined
 
   const css: Plugin = {
     name: `${NAME}:css`,
@@ -103,8 +115,12 @@ export function squeezeFonts(options: FontOptions = {}): Plugin[] {
     apply: 'build',
     enforce: 'post',
     async generateBundle(_, bundle) {
+      if (this.environment.config.consumer === 'server') return
       // Without fonts, nothing asked for the context.
-      if (this.environment.config.consumer === 'server' || !contexts.has(this.environment.name)) return
+      if (!contexts.has(this.environment.name)) {
+        scripts?.finish(bundle)
+        return
+      }
       const context = await contextOf(this.environment.name)
       const sheets = new Stylesheets(context)
       const sourceOf = sourceFinder(bundle, config, resolved.app ? ANY_FONT_FILE : FONT_FILE)
@@ -129,10 +145,10 @@ export function squeezeFonts(options: FontOptions = {}): Plugin[] {
 
       const styles = new Map<string, string>()
       const pages = new Map<string, string>()
-      const scripts: string[] = []
+      const stylesInScripts: string[] = []
       for (const [fileName, file] of Object.entries(bundle)) {
         if (file.type === 'chunk') {
-          if (file.code.includes(MARKER)) scripts.push(fileName)
+          if (file.code.includes(MARKER)) stylesInScripts.push(fileName)
         } else if (fileName.endsWith('.css')) styles.set(fileName, textOf(file.source))
         else if (fileName.endsWith('.html')) pages.set(fileName, textOf(file.source))
       }
@@ -153,7 +169,7 @@ export function squeezeFonts(options: FontOptions = {}): Plugin[] {
       }
       for (const [fileName, text] of styles) await read(text, fileName)
       for (const [fileName, html] of pages) for (const text of stylesIn(html)) await read(text, fileName)
-      for (const fileName of scripts) {
+      for (const fileName of stylesInScripts) {
         await inScript(fileName, async (text) => {
           await read(text, fileName)
           return text
@@ -167,19 +183,20 @@ export function squeezeFonts(options: FontOptions = {}): Plugin[] {
         if (file?.type === 'asset') file.source = text
       }
       for (const [fileName, text] of styles) update(fileName, write(text, fileName))
+      for (const fileName of stylesInScripts) {
+        const file = bundle[fileName]
+        const code = await inScript(fileName, async (text) => write(text, fileName))
+        if (file?.type === 'chunk') file.code = code
+      }
+      const loaded = scripts?.finish(bundle)
       for (const [fileName, html] of pages) {
         const changed = replaceStyles(html, (text) => (all.includes(text) ? write(text, fileName) : text))
         const page = replacePreloads(changed, { fileName, sourceOf }, (name) => {
           const names = replaced.get(name)
-          return names && ([...names][0] ?? false)
+          return names ? ([...names][0] ?? false) : loaded?.renamed.get(name)
         })
         pages.set(fileName, page)
         update(fileName, page)
-      }
-      for (const fileName of scripts) {
-        const file = bundle[fileName]
-        const code = await inScript(fileName, async (text) => write(text, fileName))
-        if (file?.type === 'chunk') file.code = code
       }
       if (resolved.preload) {
         const output = finishedBuild(bundle, config.publicDir, { sizes, rest: sheets.rest })
@@ -196,21 +213,21 @@ export function squeezeFonts(options: FontOptions = {}): Plugin[] {
       const inOrder = new Map([...replaced].toSorted(([a], [b]) => (a < b ? -1 : 1)))
       updateMetadata(bundle, inOrder, build)
       if (resolved.app) {
-        removeUnused(bundle, replaced.keys())
+        removeUnused(bundle, [...replaced.keys(), ...(loaded?.renamed.keys() ?? [])])
         for (const file of build.copyPublicDir ? sources.values() : []) {
           if (isInside(file, config.publicDir)) report.copied(file, (await stat(file)).size)
         }
       }
 
       const chunks = Object.values(bundle).flatMap((file) => (file.type === 'chunk' ? [file] : []))
-      for (const [name, source] of sources) {
+      for (const [name, source] of [...sources].toSorted(([a], [b]) => (a < b ? -1 : 1))) {
         const base = path.posix.basename(name)
         const users = [...chunks.map(({ fileName, code }) => [fileName, code] as const), ...pages]
         const by = users.filter(([, text]) => text.includes(base)).map(([fileName]) => fileName)
         if (by.length > 0) report.alsoUsed(source, by)
       }
       const texts = [...chunks.map(({ code }) => code), ...pages.values()]
-      const families = [...sheets.families].flatMap(({ name, removed }) => {
+      const families = [...sheets.families, ...(loaded?.families ?? [])].flatMap(({ name, removed }) => {
         const characters = lost(texts, removed)
         return characters.length > 0 ? [{ name, characters }] : []
       })
@@ -223,7 +240,7 @@ export function squeezeFonts(options: FontOptions = {}): Plugin[] {
       }
       if (sheets.icons.length > 0) {
         // A script with a stylesheet inside contains the classes of all icons.
-        const withoutStyles = chunks.filter(({ fileName }) => !scripts.includes(fileName))
+        const withoutStyles = chunks.filter(({ fileName }) => !stylesInScripts.includes(fileName))
         const html = [...pages.values()].map((page) => takeStyles(page).text)
         const words = wordsIn([...withoutStyles.map(({ code }) => code), ...html])
         const rules = sheets.icons.some(({ removed }) => removed) ? all.flatMap(iconRules) : []
@@ -243,7 +260,7 @@ export function squeezeFonts(options: FontOptions = {}): Plugin[] {
         if (![...sheets.iconNames].some((one) => pattern.test(one)))
           report.unknownIcon(name, [...sheets.iconNames])
       }
-      const known = [...sheets.families].map(({ name }) => name)
+      const known = [...sheets.families, ...(loaded?.families ?? [])].map(({ name }) => name)
       for (const [key, { name }] of resolved.families) {
         if (!known.some((family) => family.toLowerCase() === key)) report.unknownFamily(name, known)
       }
@@ -253,7 +270,7 @@ export function squeezeFonts(options: FontOptions = {}): Plugin[] {
     },
   }
 
-  return [css, output]
+  return [...(scripts ? [scripts.plugin] : []), css, output]
 }
 
 export default squeezeFonts

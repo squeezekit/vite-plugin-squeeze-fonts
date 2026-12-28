@@ -8,7 +8,9 @@ Important details:
 
 - No characters or icons are lost by default. `characters: 'used'` removes characters that the files of the project do not use, so never set it on a site that shows names or texts of users.
 - The letters of the languages in `<html lang="…">` are always in the first file. `languages: ['tr', 'en']` sets them.
-- It works with CSS, Sass, Tailwind CSS and `<style>` in HTML files. Fonts that a script loads with `new FontFace()` stay as they are.
+- It works with CSS, Sass, Tailwind CSS and `<style>` in HTML files.
+- A font that a script imports (`import url from './Inter.ttf'` or `new URL('./Inter.ttf', import.meta.url)`) becomes one WOFF2 file with all characters when the script gives it to `new FontFace()`, to a `url(…)` in CSS text, or to the loader of Phaser, PixiJS, Excalibur or Kaplay. All other uses stay as they are, because libraries such as opentype.js and troika-three-text cannot read WOFF2. `scripts: true` changes all imported fonts, and `scripts: false` none.
+- Fonts in `public/` stay as they are. Fonts in web workers need the plugin in `worker.plugins` too.
 - Icon fonts with classes, such as Font Awesome, are divided too: the icons whose classes are in the files of the project come first, and no icon is lost. Fonts that show an icon for a word, such as Material Symbols, stay whole.
 - `icons: 'used'` removes the icons that the files of the project do not name, in both kinds of fonts. Names from a database or from packages in `node_modules` have to be in `keepIcons`, such as `['fa-user', 'fa-arrow-*']` or `['home']`.
 - Text on a canvas needs `document.fonts.load()` with the text, or `characters: 'all'`.

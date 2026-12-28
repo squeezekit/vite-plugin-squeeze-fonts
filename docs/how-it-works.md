@@ -15,8 +15,6 @@ await document.fonts.load('24px "Besley Variable"', userName)
 context.fillText(userName, 0, 24)
 ```
 
-**Fonts in scripts.** The plugin only changes fonts in `@font-face` rules, not those that a script loads with `new FontFace()`.
-
 **Kerning.** Browsers do not adjust the space between two letters from different files. With `'split'`, a rare letter can stand a little closer to a common one, or a little farther away. Add the language to [`languages`](options.md#languages) if it matters.
 
 **Scripts whose letters connect.** Letters in Arabic, Hebrew, Hindi, Thai and similar scripts change with their neighbors. Each of these scripts stays together in one file.
@@ -27,9 +25,57 @@ context.fillText(userName, 0, 24)
 
 **Licenses of fonts.** The new files keep the copyright and license texts of the font. Some licenses forbid changed files, or changed files with the same name, called "Reserved Font Name" in the SIL Open Font License. Check the license, and use [`exclude`](options.md#exclude) if you must not change a font.
 
-**Original files.** They stay in the output, because a server or a script may still use them. Browsers do not load them. Only [`app`](options.md#app) removes them, unless a script, a stylesheet or an HTML file of the build still uses them.
+**Original files.** The originals of fonts in stylesheets stay in the output, because a server or a script may still use them. Browsers do not load them. Only [`app`](options.md#app) removes them, unless a script, a stylesheet or an HTML file of the build still uses them.
 
 **Preload.** Links such as `<link rel="preload" as="font">` in HTML files point to the first file after a build. The plugin can also [add them](#preload-links).
+
+## Fonts in scripts
+
+A script loads a font with a URL, for `new FontFace()` or for a game engine:
+
+```js
+import inter from './Inter.ttf'
+
+const font = await new FontFace('Inter', `url(${inter})`).load()
+document.fonts.add(font)
+```
+
+The script has only one URL, so the font stays one file. It becomes WOFF2 and keeps all of its characters. Only [`characters: 'used'`](options.md#characters-1) removes some, and never icons. [`keep`](options.md#keep) and [`axes`](options.md#axes) work as well, and [`families`](options.md#families) uses the name that the script gives the font.
+
+**Which fonts change.** Browsers know WOFF2, but some libraries read font files themselves and do not. So the plugin reads the script and follows the URL. By default, it changes a font when the URL goes to one of these places:
+
+- `new FontFace()`
+- CSS that a script writes, such as `` `@font-face { src: url(${inter}) }` ``
+- `this.load.font()` of Phaser
+- `Assets.load()`, `Assets.add()`, `Assets.addBundle()`, `Assets.backgroundLoad()` and `Assets.init()` of PixiJS
+- `new FontSource()` of Excalibur
+- `loadFont()` of Kaplay
+
+It follows constants and functions of the same file. When the URL also goes somewhere else, for example into another file, the font stays as it is, and the report says so. If a browser loads it in the end, set [`scripts: true`](options.md#scripts).
+
+**Libraries that cannot read WOFF2** are opentype.js, troika-three-text, the TTFLoader of three.js, jsPDF and p5.js. Leave their fonts out with [`exclude`](options.md#exclude) when you use `scripts: true`.
+
+**What it saves.** Many servers compress TTF and OTF files, but none of the files here became smaller than WOFF2. A mobile app contains the file as it is. All sizes are in kB:
+
+| Font                         | Original | With gzip | With Brotli 5 | With Brotli 11 | WOFF2 |
+| ---------------------------- | -------- | --------- | ------------- | -------------- | ----- |
+| Inter, TTF                   | 342.4    | 166.4     | 146.5         | 127.9          | 114.3 |
+| Roboto, TTF                  | 159.1    | 94.7      | 87.3          | 77.7           | 69.0  |
+| Press Start 2P, TTF          | 116.0    | 38.9      | 35.4          | 32.4           | 29.2  |
+| Source Sans, variable TTF    | 556.3    | 195.8     | 168.2         | 147.7          | 137.7 |
+| Source Sans Pro, OTF         | 293.2    | 160.9     | 146.1         | 127.2          | 126.8 |
+| Source Sans Pro, TTF in WOFF | 119.3    | 119.3     | 119.3         | 119.3          | 89.7  |
+
+An OTF file gains almost nothing when your server already uses the highest level of Brotli.
+
+**What stays as it is:**
+
+- Fonts in `public/`. Scripts load them by their name, and the plugin cannot see that. Import them instead.
+- Fonts in web workers, because Vite builds workers with their own list of plugins. Add `squeezeFonts()` to [`worker.plugins`](https://vite.dev/config/worker-options#worker-plugins) too, and they change as well.
+- Fonts that are already WOFF2, unless `characters: 'used'` or `axes` makes them smaller.
+- Fonts for PixiJS whose file name has special characters, such as `Özel yazı.ttf`. PixiJS uses the file name as the name of the font. Set `data: { family: '…' }` to give it one.
+
+If a stylesheet uses the same font, it gets its own files as always. With `characters: 'all'`, both use the same file.
 
 ## Icon fonts
 

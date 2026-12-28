@@ -80,6 +80,17 @@ export interface FontOptions extends FamilyOptions {
    * @default false
    */
   preload?: boolean
+  /**
+   * What happens with fonts that scripts import, for `new FontFace()` or a game engine. A script
+   * gets one URL, so such a font stays one file and only becomes WOFF2.
+   *
+   * - `'auto'` changes a font when its script gives it to the browser, or to an engine that does.
+   * - `true` changes all of them. Some libraries, such as opentype.js and troika-three-text,
+   *   cannot read WOFF2. Leave their fonts out with `exclude`.
+   * - `false` changes none of them.
+   * @default 'auto'
+   */
+  scripts?: boolean | 'auto'
   /** Other settings for single families, by the name in `font-family`. */
   families?: Record<string, FamilyOptions>
   /**
@@ -129,6 +140,7 @@ export interface Settings {
 export interface ResolvedOptions extends Settings {
   app: boolean
   preload: boolean
+  scripts: boolean | 'auto'
   /** By the name in lower case, because `font-family` does not care about case. */
   families: Map<string, Settings & { name: string }>
   content: string[]
@@ -170,6 +182,7 @@ export const OPTION_NAMES: readonly string[] = [
   ...FAMILY_KEYS,
   'app',
   'preload',
+  'scripts',
   'families',
   'content',
   'include',
@@ -255,6 +268,8 @@ export function resolveOptions(
   check.flag(app, '"app"')
   const preload = input.preload ?? false
   check.flag(preload, '"preload"')
+  const scripts = input.scripts ?? 'auto'
+  check.oneOf(scripts, ['auto', true, false], '"scripts"')
   const { characters, languages, keep, icons, keepIcons, axes, fallback } = input
   const settings = parseSettings(
     given({ characters, languages, keep, icons, keepIcons, axes, fallback }) as FamilyOptions,
@@ -293,6 +308,7 @@ export function resolveOptions(
     ...settings,
     app,
     preload,
+    scripts,
     families,
     content: input.content === undefined ? [] : listOf(input.content, '"content"'),
     include: input.include ?? null,

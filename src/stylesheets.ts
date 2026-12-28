@@ -267,7 +267,8 @@ export class Stylesheets {
       })
     }
 
-    report.optimized(font.file, { before: font.bytes, first: first.bytes, rest: rest?.bytes ?? 0 })
+    const { bytes, file } = first
+    report.optimized(font.file, { before: font.bytes, first: bytes, rest: rest?.bytes ?? 0, file })
     const main = await output.emit(nameOf(first.file), first.file)
     const other = rest && (await output.emit(nameOf(rest.file), rest.file))
     if (other) this.rest.add(other.name)

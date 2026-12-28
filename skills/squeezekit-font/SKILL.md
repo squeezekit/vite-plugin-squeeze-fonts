@@ -1,11 +1,11 @@
 ---
 name: squeezekit-font
-description: Set up, configure and debug @squeezekit/vite-plugin-squeeze-fonts, a Vite plugin that makes web fonts smaller at build time (subsets with unicode-range, WOFF2, fallback fonts without layout shift). Use it when a project built with Vite or Vite+ has large or slow web fonts, text that jumps when a font arrives, missing letters or icons after subsetting, a large icon font such as Font Awesome or Material Symbols, or TTF, OTF and WOFF files, and when the code mentions @squeezekit/vite-plugin-squeeze-fonts or squeezeFonts.
+description: Set up, configure and debug @squeezekit/vite-plugin-squeeze-fonts, a Vite plugin that makes web fonts smaller at build time (subsets with unicode-range, WOFF2, fallback fonts without layout shift). Use it when a project built with Vite or Vite+ has large or slow web fonts, text that jumps when a font arrives, missing letters or icons after subsetting, a large icon font such as Font Awesome or Material Symbols, or TTF, OTF and WOFF files, also in games that load them with a script, and when the code mentions @squeezekit/vite-plugin-squeeze-fonts or squeezeFonts.
 ---
 
 # SqueezeKit font plugin
 
-`@squeezekit/vite-plugin-squeeze-fonts` finds the fonts in `@font-face` rules during `vite build`. It writes WOFF2 files, puts the characters that the site needs into a first file, and keeps all others in a second one that browsers load only when they need it. The source code keeps its plain `@font-face` rules or font packages.
+`@squeezekit/vite-plugin-squeeze-fonts` finds the fonts in `@font-face` rules during `vite build`. It writes WOFF2 files, puts the characters that the site needs into a first file, and keeps all others in a second one that browsers load only when they need it. Fonts that a script imports for `new FontFace()` or a game engine become WOFF2 in one piece. The source code keeps its plain `@font-face` rules or font packages.
 
 ## Set it up
 
@@ -45,6 +45,7 @@ Start without options. The defaults suit most projects.
 | No fallback font                               | `fallback: false`                                                |
 | A mobile app, such as Capacitor                | `app: true`, or `SQUEEZEKIT_FONT_APP=1` for one build            |
 | Text in its own font sooner                    | `preload: true`, for HTML files that Vite builds                 |
+| All fonts that scripts import                  | `scripts: true`, and `exclude` for libraries that read TTF       |
 
 Read [references/options.md](references/options.md) for every option, its type and default, and the environment variables. Do not guess option names: a wrong one stops the build. [references/how-it-works.md](references/how-it-works.md) explains the limits.
 
@@ -60,6 +61,18 @@ Fonts whose icons have classes, such as Font Awesome, need no setting: the icons
 4. Run the build and read its warnings. It names icons that the output still contains, but the font does not. Then look at the pages in a browser.
 
 [references/how-it-works.md](references/how-it-works.md#icon-fonts) explains how names are found.
+
+## Fonts in scripts and games
+
+A font that a script imports becomes WOFF2, with all characters, when the script gives it to `new FontFace()`, to CSS text, or to the loader of Phaser, PixiJS, Excalibur or Kaplay. Nothing has to be set for this.
+
+When the report says that a font "stays as it is" for a script, find out what loads it:
+
+1. If the URL ends in `new FontFace()` or CSS, for example in another file, set `scripts: true`.
+2. If a library reads the file itself, leave it as it is. opentype.js, troika-three-text, the TTFLoader of three.js, jsPDF and p5.js cannot read WOFF2. If other fonts need `scripts: true`, add this one to `exclude`.
+3. Then open the page in a browser, and look at the text that uses the font.
+
+Fonts in `public/` stay as they are. Move them next to the code, and import them.
 
 ## Preload links
 

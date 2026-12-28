@@ -20,7 +20,7 @@ Run `npm run check` and `npm test` before you say that something is done.
 
 | File                    | Task                                                                     |
 | ----------------------- | ------------------------------------------------------------------------ |
-| `src/index.ts`          | Entry. Returns two Vite plugins: CSS marking and output                  |
+| `src/index.ts`          | Entry. Returns three Vite plugins: scripts, CSS marking and output       |
 | `src/tools.ts`          | What the `squeezekit` command uses from this package                     |
 | `src/options.ts`        | Option types with their editor documentation, defaults and checks        |
 | `src/context.ts`        | What the steps share in one build, and the decision how to divide a font |
@@ -35,6 +35,8 @@ Run `npm run check` and `npm test` before you say that something is done.
 | `src/font.ts`           | HarfBuzz, WOFF and WOFF2, and measuring                                  |
 | `src/syntax.ts`         | Reads `@font-face` rules                                                 |
 | `src/stylesheets.ts`    | Replaces fonts in finished CSS                                           |
+| `src/scripts.ts`        | Replaces fonts that scripts import                                       |
+| `src/uses.ts`           | Finds out what a script does with a font                                 |
 | `src/fallback.ts`       | Fallback fonts, and their place in `font-family`                         |
 | `src/html.ts`           | `<style>` and preload links in HTML files                                |
 | `src/preload.ts`        | Adds preload links for the fonts that the first view of a page needs     |
@@ -48,6 +50,7 @@ Run `npm run check` and `npm test` before you say that something is done.
 - Do not change the terms in `LICENSE` below the parameters. The Business Source License forbids it.
 - Never lose a character or an icon with `'split'` or `'all'`. `missingIn` checks every new file.
 - Only `icons: 'used'` removes icons, never `characters: 'used'`. A missing icon is a visible mistake.
+- A font in a script stays one file with all characters, unless `characters` is `'used'`. Its icons always stay.
 - Leave a font as it was when something about it is not understood, and say why in the report.
 - Only add dependencies that are maintained and have a permissive license, such as MIT or Apache 2.0.
 - Never delete files from the cache of a user.
@@ -84,6 +87,14 @@ Run `npm run check` and `npm test` before you say that something is done.
 - HarfBuzz keeps every ligature that the letters of a font can write, and that is all of them. `glyphs` in `subset()` turns this off, so every glyph has to be in the list, also those that features show. `lostNames` checks the result.
 - Some icon fonts have more ligatures than their table can address, such as `lucide-static` 1.96. HarfBuzz and browsers ignore such a table, and `subset()` leaves it out.
 - Compare icons in a browser as pixels, before and after. Test one font with classes and one with words.
+- Not everything that loads a font knows WOFF2. opentype.js, troika-three-text, the TTFLoader of three.js, jsPDF and p5.js do not. So `src/uses.ts` has to prove that a font goes to a browser. When a step is not clear, the font stays.
+- Before you add an engine to `LOADERS` in `src/uses.ts`, read in its code how it loads fonts, and which names of files it accepts.
+- Browsers ignore a wrong `format('truetype')` when the file is WOFF2, in CSS and in `new FontFace()`. Phaser always writes it. They refuse formats they do not know, such as `format('ttf')`, with every file.
+- PixiJS makes the name of a font from the name of its file. The new file has the same name, except when `safeStem` has to change it. Such a font stays as it is.
+- A server and a browser need the same URL for a font. So `src/scripts.ts` always uses the context of `client`.
+- `id` does not contain `scripts`, because it does not change any CSS.
+- In `'auto'`, a broken font in a script is only a warning. Nobody asked for a change, and the build worked before.
+- `package.json` has `sideEffects: false`, and this counts for the projects in `test/.tmp` too. A script that another one imports there has to export something that is used, or Rolldown removes it.
 - Import only types from `vite` in `@squeezekit/core`. While you develop, it can be a link, and would load a second copy of Vite.
 
 `docs/options.md` has to match `src/options.ts`. `test/docs.test.ts` checks this, and also examples and links in the documents.
