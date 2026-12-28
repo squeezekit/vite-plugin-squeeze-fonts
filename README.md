@@ -33,6 +33,8 @@ It needs Vite 8 or later (or Vite+) and Node.js 26 or later.
 - **Knows your language.** With `<html lang="tr">`, all Turkish letters and `₺` are in the first file, even if your texts do not use them yet.
 - **Writes WOFF2.** TTF, OTF and WOFF files become WOFF2.
 - **Keeps the page still.** Until the web font is there, visitors see a font of their computer that is stretched to the same size.
+- **Loads fonts early.** With [`preload: true`](docs/options.md#preload), each HTML file gets links for the fonts that its first text needs, so text gets its own font sooner.
+- **Knows mobile apps.** With [`app: true`](docs/options.md#app), each font is one file in your Capacitor app, without the original.
 
 It works with CSS, Sass, Tailwind CSS, `<style>` in HTML files and packages such as Fontsource. `vite dev` uses the original fonts.
 
@@ -70,7 +72,7 @@ squeezeFonts({
 ## Documentation
 
 - [All options](docs/options.md)
-- [How it works, and its limits](docs/how-it-works.md)
+- [How it works, and its limits](docs/how-it-works.md), also in [mobile apps](docs/how-it-works.md#mobile-apps-with-capacitor)
 - [Changelog](CHANGELOG.md)
 
 ### For AI assistants
@@ -88,8 +90,6 @@ There is also an [llms.txt](llms.txt) with a short summary and links to all docu
 Ideas for the next versions. They have no dates yet, and the order can change. If you need one of them, or something else, please [open an issue](https://github.com/squeezekit/vite-plugin-squeeze-fonts/issues).
 
 - **Icon fonts.** Keep only the icons that your project uses.
-- **Preload links.** Add them for the fonts that a page needs first. Today the plugin only corrects the links that you wrote.
-- **An `app` option** for mobile apps, as in [`squeezeImages()`](https://github.com/squeezekit/vite-plugin-squeeze-images/blob/main/docs/options.md#app): one file for each font, and no originals in the app.
 - **Fonts that scripts load**, with `new FontFace()` or with a game engine.
 - **Color fonts.** Divide them too, so that a page does not load all emoji to show one.
 

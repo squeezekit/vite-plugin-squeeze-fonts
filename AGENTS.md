@@ -34,6 +34,9 @@ Run `npm run check` and `npm test` before you say that something is done.
 | `src/stylesheets.ts`    | Replaces fonts in finished CSS                                           |
 | `src/fallback.ts`       | Fallback fonts, and their place in `font-family`                         |
 | `src/html.ts`           | `<style>` and preload links in HTML files                                |
+| `src/preload.ts`        | Adds preload links for the fonts that the first view of a page needs     |
+| `src/cascade.ts`        | Decides which font an element gets, like a browser does                  |
+| `src/selectors.ts`      | Reads CSS selectors, and finds out if an element matches                 |
 | `src/report.ts`         | What is printed after a build                                            |
 
 ## Rules
@@ -50,6 +53,9 @@ Run `npm run check` and `npm test` before you say that something is done.
 
 - The name of the CSS file is decided before the fonts exist. `id` in `src/context.ts` has to contain everything that changes them.
 - For the same reason, the same input has to give the same bytes. `@napi-rs/woff-build` 1.0.1 is twice as fast as `woff2-encoder`, but writes random bytes at the end of some files. Compare many different fonts in one process before you change the encoder. One font again and again does not show it.
+- `id` only contains `app` when it is on. Otherwise all websites would get new names for the same CSS files.
+- Only `app` may remove files from the output. On websites, a server can still use the originals.
+- A rule can name one font in several formats. Browsers only load the first one they know, but an app contains all of them. So with `app`, `replaced` also gets the others, and a WOFF2 that stays as it is loses them. With `tech()`, some web views need the others.
 - Raise `VERSION` in `src/context.ts` when the same options give other files or other CSS.
 - When ranges overlap, the last `@font-face` rule wins. The rest comes first, so its ranges can be short and include characters of the first file.
 - With `z` and a loose accent in the range of a file, Chrome builds `ź` from both, and never loads the file with the real one. So accents are in the range of the rest, and `divide` adds all letters that could be built.
@@ -58,6 +64,13 @@ Run `npm run check` and `npm test` before you say that something is done.
 - The scan also reads `public/` and scripts in the root. A test page that contains `Ł` has `Ł` in its first file.
 - Invisible characters, such as spaces and line breaks, are always in the first file. Otherwise they load the rest on every page.
 - Since Vite 8.4, references to assets with a query or `#` have a second part: `__VITE_ASSET__<22 characters>_<24 characters>__`.
+- A wrong preload link is worse than none. When `src/preload.ts` does not know something, it adds no link and says why.
+- Browsers only warn about an unused preload when no `@font-face` rule names the file. So no warning does not mean that the link is right. Compare it with the fonts that the page loads without the link, on a small and on a large screen.
+- A preload link needs the same URL as the CSS, or browsers load the font twice. `renderBuiltUrl` can give other URLs for HTML files, so `resolveUrl` reads the one in the CSS.
+- `bundle` does not contain files that the same `generateBundle` created. That is why `src/index.ts` remembers their sizes.
+- `readStyles()` in `@squeezekit/core/pages` finds everything that a page could load, for a budget. It does not know which text gets which font, so it is not enough for preload links.
+- Compare `src/cascade.ts` with `getComputedStyle()` in a browser when you change it. Random pages with random CSS find mistakes fast. They need `<meta name="viewport">`, or phones are 980 pixels wide.
+- `id` does not contain `preload`, because it only changes HTML files.
 - Import only types from `vite` in `@squeezekit/core`. While you develop, it can be a link, and would load a second copy of Vite.
 
 `docs/options.md` has to match `src/options.ts`. `test/docs.test.ts` checks this, and also examples and links in the documents.

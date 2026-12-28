@@ -41,8 +41,20 @@ Start without options. The defaults suit most projects.
 | Texts in a folder outside of the project       | `content: ['../translations']`                                   |
 | Other settings for one family                  | `families: { 'Inter': { characters: 'all' } }`                   |
 | No fallback font                               | `fallback: false`                                                |
+| A mobile app, such as Capacitor                | `app: true`, or `SQUEEZEKIT_FONT_APP=1` for one build            |
+| Text in its own font sooner                    | `preload: true`, for HTML files that Vite builds                 |
 
 Read [references/options.md](references/options.md) for every option, its type and default, and the environment variables. Do not guess option names: a wrong one stops the build. [references/how-it-works.md](references/how-it-works.md) explains the limits.
+
+## Preload links
+
+`preload: true` adds `<link rel="preload">` for the fonts that the first text of each HTML file needs. Text gets its own font sooner, but the first text appears a little later on slow lines. Tell the user about both. Keep the links that they wrote: the plugin counts them and corrects their names.
+
+It cannot work when a framework writes the HTML, such as SvelteKit or Nuxt. The build then prints a warning. For SvelteKit, use the `preload` filter in `src/hooks.server.js`, as [references/how-it-works.md](references/how-it-works.md#html-from-frameworks) shows, and leave out files with `-rest` in their name.
+
+## Mobile apps
+
+If the project has a `capacitor.config` file, the build goes into an app, and every file makes it larger. Set `app: true`. If the project is also a website, run the build of the app with `SQUEEZEKIT_FONT_APP=1` instead, before `npx cap sync`. Move fonts from `public/` next to the CSS, because Vite copies that folder into the app as it is.
 
 ## Common mistakes
 
@@ -50,8 +62,9 @@ Read [references/options.md](references/options.md) for every option, its type a
 - Drawing text on a canvas before the font is there. Call `await document.fonts.load('24px "Name"', text)` first, or use `characters: 'all'`.
 - Looking for smaller fonts in `vite dev`. They are only created in a build.
 - Ignoring the license of a font. Some do not allow changed files. Tell the user, and use `exclude` for these.
+- Writing preload links for the files with `-rest` in their name. They only contain rare characters.
 - Counting the size of all files together. The second file is only loaded when one of its characters shows up.
 
 ## Check the result
 
-After a build, the CSS has two `@font-face` rules with `unicode-range` for each font. In a browser, the network list should only show the first file on a normal page.
+After a build, the CSS has two `@font-face` rules with `unicode-range` for each font, or one with `app: true`. In a browser, the network list should only show the first file on a normal page.

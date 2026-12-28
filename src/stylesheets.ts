@@ -19,6 +19,8 @@ import { formatRanges, inRanges, parseRanges } from './ranges.ts'
 import { descriptor, familyName, fontFaces, splitItems, weightsOf, type FontFace } from './syntax.ts'
 
 export const FONT_FILE = /\.(?:woff2?|ttf|otf)$/i
+/** Also the formats that only very old browsers load. */
+export const ANY_FONT_FILE = /\.(?:woff2?|ttf|otf|eot|svg)$/i
 
 /** Step 1: marks the fonts in the CSS that Vite compiled. */
 export const markFonts = (css: string, id: string, assetName: (reference: string) => string): string =>
@@ -39,6 +41,18 @@ export interface Output {
   emit(name: string, file: string): Promise<{ name: string; url: string }>
   /** Notes that new files took the place of another one. */
   replaced(name: string, source: string, by: string[]): void
+}
+
+interface FontFile {
+  name: string
+  file: string
+}
+
+/** The file of a rule that browsers load. */
+interface Source extends FontFile {
+  /** What `src` says about it. */
+  text: string
+  local: string[]
 }
 
 interface Edit {
@@ -79,6 +93,8 @@ export class Stylesheets {
   readonly #families = new Map<string, Family>()
   /** Families whose fallback the author wrote. */
   readonly #handmade = new Set<string>()
+  /** The new files that browsers only load for rare characters. */
+  readonly rest = new Set<string>()
   #fallbacks: Map<string, string[]> | undefined
 
   constructor(context: Context) {
@@ -189,6 +205,10 @@ export class Stylesheets {
     this.#families.set(key, known)
     sheet.families.add(key)
     const allowed = (character: number): boolean => !range || inRanges(range, character)
+    const others = this.#context.options.app ? this.#othersOf(face, source, output) : []
+    const replaced = (files: FontFile[], by: string[]): void => {
+      for (const { name, file } of files) output.replaced(name, file, by)
+    }
     const plan: Plan | typeof UNUSED = font.locked
       ? { first: undefined, rest: undefined, characters: font.characters.filter(allowed), removed: [] }
       : await this.#context.plan(font, settings, allowed)
@@ -196,7 +216,7 @@ export class Stylesheets {
     if (plan === UNUSED) {
       for (const character of font.characters) if (allowed(character)) known.removed.add(character)
       report.optimized(font.file, { before: font.bytes, first: 0, rest: 0 })
-      output.replaced(source.name, font.file, [])
+      replaced([source, ...others], [])
       return ''
     }
     known.fonts.push({
@@ -208,14 +228,24 @@ export class Stylesheets {
     for (const character of plan.removed) known.removed.add(character)
     const { first, rest } = plan
     if (!first) {
-      if (!font.locked && font.woff2) skip('a smaller file would not help')
-      return undefined
+      if (font.locked || !font.woff2) return undefined
+      skip('a smaller file would not help')
+      // With `tech()`, web views that cannot show the first file load another one.
+      if (others.length === 0 || /\btech\(/i.test(source.text)) return undefined
+      replaced(others, [source.name])
+      return writeFace(face, src, {
+        file: source.text,
+        ranges: rangeText,
+        weights: undefined,
+        local: source.local,
+      })
     }
 
     report.optimized(font.file, { before: font.bytes, first: first.bytes, rest: rest?.bytes ?? 0 })
     const main = await output.emit(nameOf(first.file), first.file)
     const other = rest && (await output.emit(nameOf(rest.file), rest.file))
-    output.replaced(source.name, font.file, [main.name, ...(other ? [other.name] : [])])
+    if (other) this.rest.add(other.name)
+    replaced([source, ...others], [main.name, ...(other ? [other.name] : [])])
     const weights = limitedWeights(font, settings)
     const cut = first.characters.length < font.characters.filter(allowed).length
     const own = new Set(first.characters)
@@ -237,7 +267,7 @@ export class Stylesheets {
         mayClose,
       )
     const rule = (url: string, ranges: string | undefined): string =>
-      writeFace(face, src, { url, ranges, weights, local: source.local })
+      writeFace(face, src, { file: `url(${url}) format("woff2")`, ranges, weights, local: source.local })
     return (
       (rest ? rule(other!.url, rangesOf(rest.characters, free)) : '') +
       rule(main.url, cut ? rangesOf(first.characters, empty) : rangeText)
@@ -245,10 +275,7 @@ export class Stylesheets {
   }
 
   /** Finds the file that browsers would load, or says why it has to stay. */
-  #sourceOf(
-    { value }: Declaration,
-    output: Output,
-  ): { name: string; file: string; local: string[] } | string {
+  #sourceOf({ value }: Declaration, output: Output): Source | string {
     const { id } = this.#context
     const local: string[] = []
     for (const { text } of splitItems(value)) {
@@ -263,9 +290,19 @@ export class Stylesheets {
       if (/^data:/i.test(clean)) return 'a part of the CSS file'
       if (!isMarkedFor(url, id)) return 'browsers load another file first'
       const found = findOutput(unmark(url, id), output.fileName, output.sourceOf)
-      return found ? { ...found, local } : 'file not found'
+      return found ? { ...found, text: text.trim(), local } : 'file not found'
     }
     return 'file not found'
+  }
+
+  /** The same font in other formats. Web views do not load them, but an app would contain them. */
+  #othersOf(face: FontFace, { name }: Source, output: Output): FontFile[] {
+    return face.declarations
+      .filter(({ property }) => property.toLowerCase() === 'src')
+      .flatMap(({ value }) => urlsIn(value))
+      .filter((url) => !/^data:/i.test(url))
+      .flatMap((url) => findOutput(withoutMarkers(url), output.fileName, output.sourceOf) ?? [])
+      .filter((found) => found.name !== name)
   }
 }
 
@@ -286,18 +323,19 @@ function limitedWeights(font: SourceFont, { axes }: Settings): [min: number, max
 }
 
 interface NewFace {
-  url: string
+  /** The `url()` in `src`, with its format. */
+  file: string
   ranges: string | undefined
   weights: [min: number, max: number] | undefined
   local: string[]
 }
 
 /** Writes a rule again with another file. Descriptors that nothing changes stay as they are. */
-function writeFace(face: FontFace, src: Declaration, { url, ranges, weights, local }: NewFace): string {
+function writeFace(face: FontFace, src: Declaration, { file, ranges, weights, local }: NewFace): string {
   const body = replaceDeclarations(face.body, ({ start, property, value }) => {
     switch (property.toLowerCase()) {
       case 'src':
-        return start === src.start ? `src:${[...local, `url(${url}) format("woff2")`].join(',')}` : ''
+        return start === src.start ? `src:${[...local, file].join(',')}` : ''
       case 'unicode-range':
         return ''
       case 'font-weight': {

@@ -8,7 +8,8 @@ export interface FontFace {
   declarations: Declaration[]
 }
 
-const SKIP = String.raw`\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'`
+/** Comments and strings, which can contain anything. */
+export const SKIP: string = String.raw`\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'`
 
 /** Finds the `@font-face` rules of a stylesheet. */
 export function fontFaces(css: string): FontFace[] {
@@ -60,22 +61,28 @@ export function splitItems(value: string): Item[] {
   return items
 }
 
+/** Reads names with a backslash, such as `sm\:text-lg`. */
+export const unescapeCss = (name: string): string =>
+  name.replace(/\\(?:([\da-f]{1,6})\s?|([\s\S]))/gi, (_, hex?: string, char?: string) =>
+    hex ? String.fromCodePoint(Number.parseInt(hex, 16)) : char!,
+  )
+
 /** The name in `"Open Sans"` or `Open Sans`. */
 export function familyName(text: string): string {
   const trimmed = text.trim()
   const quoted = /^(["'])([\s\S]*)\1$/.exec(trimmed)
   const name = quoted ? quoted[2]! : trimmed.replace(/\s+/g, ' ')
-  return name.replace(/\\(?:([\da-f]{1,6})\s?|([\s\S]))/gi, (_, hex?: string, char?: string) =>
-    hex ? String.fromCodePoint(Number.parseInt(hex, 16)) : char!,
-  )
+  return unescapeCss(name)
 }
 
 /** The last descriptor with a name, which is the one that counts. */
-export const descriptor = ({ declarations: all }: FontFace, name: string): string | undefined =>
-  all.findLast(({ property }) => property.toLowerCase() === name)?.value
+export const descriptor = (
+  { declarations: all }: Pick<FontFace, 'declarations'>,
+  name: string,
+): string | undefined => all.findLast(({ property }) => property.toLowerCase() === name)?.value
 
 /** `400 900` as numbers. Fonts without `font-weight` are normal. */
-export function weightsOf(face: FontFace): [min: number, max: number] {
+export function weightsOf(face: Pick<FontFace, 'declarations'>): [min: number, max: number] {
   const [min = 400, max = min] = (descriptor(face, 'font-weight') ?? '')
     .split(/\s+/)
     .filter(Boolean)

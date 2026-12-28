@@ -74,10 +74,19 @@ export async function createContext(
     ? await scanProject({ root, content: options.content, skip: [...outDirs, config.cacheDir, dir] })
     : { text: '', languages: [] }
 
-  const { concurrency: _, cacheDir: __, onError: ___, report: ____, ...relevant } = options
-  const id = digest(
-    fingerprint([VERSION, TOOLS, found, { ...relevant, families: [...options.families] }]),
-  ).slice(0, 8)
+  // `preload` only changes HTML files, whose names stay the same.
+  const {
+    app,
+    preload: _____,
+    concurrency: _,
+    cacheDir: __,
+    onError: ___,
+    report: ____,
+    ...relevant
+  } = options
+  // The CSS of an app names fewer formats. `undefined` is left out, so websites keep the names of their files.
+  const settings = { ...relevant, app: app || undefined, families: [...options.families] }
+  const id = digest(fingerprint([VERSION, TOOLS, found, settings])).slice(0, 8)
 
   const wanted = new Map<Settings, Characters>()
   const wantedBy = (settings: Settings): Characters => {

@@ -46,6 +46,21 @@ export interface FamilyOptions {
 }
 
 export interface FontOptions extends FamilyOptions {
+  /**
+   * The build goes into a mobile app, for example with Capacitor. All fonts are a part of the
+   * app then, so each one becomes a single file:
+   * - `characters` is `'all'`, unless you set it
+   * - originals and other formats that no file uses any more are removed from the output
+   * @default false
+   * @example process.env.APP === 'true'
+   */
+  app?: boolean
+  /**
+   * Adds `<link rel="preload">` to the HTML files of a build, for the fonts that the first
+   * view of each page needs. Browsers then load them together with the CSS, and not after it.
+   * @default false
+   */
+  preload?: boolean
   /** Other settings for single families, by the name in `font-family`. */
   families?: Record<string, FamilyOptions>
   /**
@@ -90,6 +105,8 @@ export interface Settings {
 }
 
 export interface ResolvedOptions extends Settings {
+  app: boolean
+  preload: boolean
   /** By the name in lower case, because `font-family` does not care about case. */
   families: Map<string, Settings & { name: string }>
   content: string[]
@@ -116,10 +133,15 @@ export const defaultSettings: Settings = {
   fallback: true,
 }
 
+/** What `app` changes. A second file would not save anything, because an app contains both. */
+const APP_DEFAULTS = { characters: 'all' } satisfies FamilyOptions
+
 const FAMILY_KEYS = Object.keys(defaultSettings)
 /** The names of all options. */
 export const OPTION_NAMES: readonly string[] = [
   ...FAMILY_KEYS,
+  'app',
+  'preload',
   'families',
   'content',
   'include',
@@ -191,10 +213,15 @@ export function resolveOptions(
 ): ResolvedOptions {
   check.object(input)
   check.keys(input, OPTION_NAMES)
+  const inApp = env[`${ENV}APP`]
+  const app = inApp === undefined ? (input.app ?? false) : isOn(inApp)
+  check.flag(app, '"app"')
+  const preload = input.preload ?? false
+  check.flag(preload, '"preload"')
   const { characters, languages, keep, axes, fallback } = input
   const settings = parseSettings(
     given({ characters, languages, keep, axes, fallback }) as FamilyOptions,
-    defaultSettings,
+    { ...defaultSettings, ...(app ? APP_DEFAULTS : {}) },
     (key) => `"${key}"`,
   )
   const mode = env[`${ENV}CHARACTERS`]
@@ -222,6 +249,8 @@ export function resolveOptions(
   const concurrency = env[`${ENV}CONCURRENCY`]
   return {
     ...settings,
+    app,
+    preload,
     families,
     content: input.content === undefined ? [] : listOf(input.content, '"content"'),
     include: input.include ?? null,

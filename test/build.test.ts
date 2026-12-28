@@ -363,6 +363,22 @@ describe('names of files', () => {
       expect(again.files.toSorted()).toEqual(first.files.toSorted())
     }
   })
+
+  it('writes the same manifest, no matter which font is ready first', async () => {
+    const large = testFont(textOf(Array.from({ length: 3000 }, (_, i) => 0x20 + i)))
+    const { build } = await fixture({
+      'index.html': page('<script type="module" src="/main.js"></script>'),
+      'main.js': "import './app.css'\nconsole.log(1)",
+      'app.css': face('Large', './a.ttf') + face('Small', './b.ttf'),
+      'a.ttf': large,
+      'b.ttf': testFont(ASCII),
+    })
+    const output = await build({ build: { manifest: true, assetsInlineLimit: 0 } })
+    const manifest = await output.read('.vite/manifest.json')
+    const entry = Object.values(JSON.parse(manifest) as Record<string, { assets?: string[] }>)
+    const names = entry.flatMap(({ assets = [] }) => assets.map((name) => name.replace(/-[\w-]{8}\./, '.')))
+    expect(names).toEqual(['assets/a.woff2', 'assets/a-rest.woff2', 'assets/b.woff2'])
+  })
 })
 
 describe('together with others', () => {

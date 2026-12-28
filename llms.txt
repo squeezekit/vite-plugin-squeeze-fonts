@@ -10,6 +10,8 @@ Important details:
 - The letters of the languages in `<html lang="…">` are always in the first file. `languages: ['tr', 'en']` sets them.
 - It works with CSS, Sass, Tailwind CSS and `<style>` in HTML files. Fonts that a script loads with `new FontFace()` stay as they are.
 - Text on a canvas needs `document.fonts.load()` with the text, or `characters: 'all'`.
+- For mobile apps with Capacitor, use `app: true` or `SQUEEZEKIT_FONT_APP=1`. Each font is then one file with all characters, and originals that nothing uses are removed.
+- `preload: true` adds `<link rel="preload">` to the HTML files of a build, for at most two fonts that the first text of a page needs. It does nothing for HTML that a framework writes, such as SvelteKit.
 - `vite dev` uses the original fonts.
 - Settings go into the plugin options or `SQUEEZEKIT_FONT_*` environment variables. There are no command line flags.
 - The license is BUSL-1.1, not an open source license. The plugin is free for people and companies with up to US $500,000 a year and up to 50 people. Larger companies need a [license](https://github.com/squeezekit/vite-plugin-squeeze-images/blob/main/docs/license.md), from US $49 a month. A bundle covers all SqueezeKit packages, from US $99 a month.
@@ -17,7 +19,7 @@ Important details:
 ## Documentation
 
 - [Options](docs/options.md): every option with type, default and example, and the environment variables
-- [How it works](docs/how-it-works.md): the build steps, and what to know about browsers and limits
+- [How it works](docs/how-it-works.md): the build steps, what to know about browsers and limits, preload links, and mobile apps with Capacitor
 
 ## Optional
 

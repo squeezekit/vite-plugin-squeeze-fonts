@@ -1,12 +1,21 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
-import { MARKER, builtUrl, replaceStylesheets, sourceFinder, textOf, updateMetadata } from '@squeezekit/core'
+import {
+  MARKER,
+  builtUrl,
+  removeUnused,
+  replaceStylesheets,
+  sourceFinder,
+  textOf,
+  updateMetadata,
+} from '@squeezekit/core'
 import type { Plugin, ResolvedConfig } from 'vite'
 import { createContext, type Context } from './context.ts'
 import { replacePreloads, replaceStyles, stylesIn } from './html.ts'
 import { NAME, resolveOptions, type FontOptions } from './options.ts'
+import { addPreloads, finishedBuild, isInside } from './preload.ts'
 import { Report } from './report.ts'
-import { FONT_FILE, Stylesheets, markFonts, type Output } from './stylesheets.ts'
+import { ANY_FONT_FILE, FONT_FILE, Stylesheets, markFonts, type Output } from './stylesheets.ts'
 
 export type { AxisLimit, CharacterMode, FamilyOptions, FontOptions, LocalFont } from './options.ts'
 
@@ -88,15 +97,18 @@ export function squeezeFonts(options: FontOptions = {}): Plugin[] {
       if (this.environment.config.consumer === 'server' || !contexts.has(this.environment.name)) return
       const context = await contextOf(this.environment.name)
       const sheets = new Stylesheets(context)
-      const sourceOf = sourceFinder(bundle, config, FONT_FILE)
+      const sourceOf = sourceFinder(bundle, config, resolved.app ? ANY_FONT_FILE : FONT_FILE)
       const replaced = new Map<string, Set<string>>()
       const sources = new Map<string, string>()
+      /** The sizes of new files. The bundle does not contain them before this hook ends. */
+      const sizes = new Map<string, number>()
       const outputFor = (fileName: string): Output => ({
         fileName,
         sourceOf,
         emit: async (name, file) => {
           const source = await readFile(file)
           const added = this.getFileName(this.emitFile({ type: 'asset', name, source }))
+          sizes.set(added, source.length)
           return { name: added, url: builtUrl(config, added, fileName) }
         },
         replaced(name, source, by) {
@@ -159,7 +171,26 @@ export function squeezeFonts(options: FontOptions = {}): Plugin[] {
         const code = await inScript(fileName, async (text) => write(text, fileName))
         if (file?.type === 'chunk') file.code = code
       }
-      updateMetadata(bundle, replaced, this.environment.config.build)
+      if (resolved.preload) {
+        const output = finishedBuild(bundle, config.publicDir, { sizes, rest: sheets.rest })
+        for (const [fileName, html] of pages) {
+          const result = addPreloads(html, fileName, output)
+          report.preloaded(fileName, result.added, result.reason)
+          pages.set(fileName, result.html)
+          update(fileName, result.html)
+        }
+        if (pages.size === 0) report.withoutPages()
+      }
+      const { build } = this.environment.config
+      // Fonts are ready in any order. Without sorting, each build could write another manifest.
+      const inOrder = new Map([...replaced].toSorted(([a], [b]) => (a < b ? -1 : 1)))
+      updateMetadata(bundle, inOrder, build)
+      if (resolved.app) {
+        removeUnused(bundle, replaced.keys())
+        for (const file of build.copyPublicDir ? sources.values() : []) {
+          if (isInside(file, config.publicDir)) report.copied(file, (await stat(file)).size)
+        }
+      }
 
       const chunks = Object.values(bundle).flatMap((file) => (file.type === 'chunk' ? [file] : []))
       for (const [name, source] of sources) {
