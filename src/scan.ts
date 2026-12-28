@@ -7,6 +7,9 @@ import ignore, { type Ignore } from 'ignore'
 /** Files that can contain text for visitors. */
 const TEXT =
   /\.(?:html?|[cm]?[jt]sx?|vue|svelte|astro|mdx?|markdown|json[c5]?|ya?ml|toml|txt|csv|tsv|xml|po|ftl|graphql|gql|css|scss|sass|less|styl(?:us)?|pcss|postcss|sss|php|twig|liquid|njk|hbs|handlebars|mustache|ejs|pug|erb|haml|slim|cshtml|razor)$/i
+/** Programs on a server. They can name icons, but their characters are not text for visitors. */
+const PROGRAM =
+  /\.(?:py|rb|java|kt|go|cs|fs|vb|rs|exs?|h?eex|leex|clj|scala|swift|dart|lua|p[lm]|jsp|vm|mako|jinja2?|j2|tmpl|gohtml|templ|mjml)$/i
 const MARKUP =
   /\.(?:html?|[jt]sx|vue|svelte|astro|mdx?|markdown|xml|php|twig|liquid|njk|hbs|handlebars|mustache|ejs|pug|erb|haml|slim|cshtml|razor)$/i
 const STYLE = /\.(?:css|scss|sass|less|styl(?:us)?|pcss|postcss|sss|vue|svelte|astro|html?)$/i
@@ -48,6 +51,8 @@ export interface Found {
   text: string
   /** Values of `<html lang="…">`. */
   languages: string[]
+  /** All files that can name icons, in a fixed order. */
+  files: string[]
 }
 
 export interface ScanRequest {
@@ -96,6 +101,7 @@ export async function scanProject({ root, content, skip }: ScanRequest): Promise
   const languages = new Set<string>()
   const skipped = new Set(skip.map((folder) => path.resolve(root, folder)))
   const seen = new Set<string>()
+  const programs = new Set<string>()
 
   const read = async (file: string): Promise<void> => {
     if (seen.has(file)) return
@@ -117,6 +123,7 @@ export async function scanProject({ root, content, skip }: ScanRequest): Promise
         if (known && isIgnored(file, isFolder, known)) return
         if (isFolder) await visit(file, known)
         else if (entry.isFile() && TEXT.test(entry.name)) await read(file)
+        else if (entry.isFile() && PROGRAM.test(entry.name)) programs.add(file)
       }),
     )
   }
@@ -131,5 +138,9 @@ export async function scanProject({ root, content, skip }: ScanRequest): Promise
     if (found.isDirectory()) await visit(file, undefined)
     else await read(file)
   }
-  return { text: [...characters].toSorted().join(''), languages: [...languages].toSorted() }
+  return {
+    text: [...characters].toSorted().join(''),
+    languages: [...languages].toSorted(),
+    files: [...seen, ...programs].toSorted(),
+  }
 }

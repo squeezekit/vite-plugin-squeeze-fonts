@@ -2,12 +2,16 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { Cache, defaultCacheDir, digest, fingerprint, safeStem, type Variant } from '@squeezekit/core'
 import { createFilter, type ResolvedConfig } from 'vite'
-import { firstCharacters, type Characters } from './characters.ts'
+import { firstCharacters, keptCharacters, type Characters } from './characters.ts'
 import { TOOLS, limitsFor, missingIn, openFont, subset, toWoff2, type Font } from './font.ts'
-import { type ResolvedOptions, type Settings } from './options.ts'
+import { divideIcons, iconPattern, readIcons, type IconSet } from './icons.ts'
+import { lostNames } from './ligatures.ts'
+import { iconModeOf, type ResolvedOptions, type Settings } from './options.ts'
 import { divide, hiddenAccents, isWorthIt } from './pieces.ts'
 import type { Report } from './report.ts'
 import { scanProject, type Found } from './scan.ts'
+import { descriptor, familyName, fontFaces } from './syntax.ts'
+import { readWords, type Words } from './words.ts'
 
 /** Raise this when the same options and tools give other files or other CSS than before. */
 const VERSION = 1
@@ -24,6 +28,18 @@ export interface Piece extends Variant {
   characters: number[]
 }
 
+/** How many icons of a font are in its first file. */
+export interface IconCount {
+  kept: number
+  total: number
+  /** The names of the icons in the first file that words in a page need. */
+  names: readonly string[]
+  /** Beginnings of names that scripts complete, such as `fa-`. */
+  open: readonly string[]
+  /** True when the others are gone. */
+  removed: boolean
+}
+
 /** What becomes of a font. */
 export interface Plan {
   /** Undefined when the original file stays. */
@@ -33,10 +49,15 @@ export interface Plan {
   characters: number[]
   /** What `characters: 'used'` took away. */
   removed: number[]
+  /** Only for icon fonts that do not stay as they are. */
+  icons?: IconCount | undefined
+  /** True when the font has nothing that the site needs, so that its rule can go. */
+  unused?: boolean
+  /** Why the original file stays. */
+  reason?: string
+  /** How many icons the font has, when `icons: 'used'` would make it smaller. */
+  removable?: number | undefined
 }
-
-/** The font has nothing that the site needs. */
-export const UNUSED = Symbol('unused')
 
 /** Everything that the steps of one build share. */
 export interface Context {
@@ -47,6 +68,10 @@ export interface Context {
   id: string
   accepts(file: string): boolean
   settingsOf(family: string): Settings
+  /** The icons of all stylesheets that have been read, by the id in their marker. */
+  icons: ReadonlyMap<string, IconSet>
+  /** Reads the icons of a stylesheet before Vite gives it a name. */
+  readIcons(css: string, file: string): Promise<IconSet | undefined>
   /** Opens a font, or applies the `onError` option when that does not work. */
   open(file: string): Promise<SourceFont | undefined>
   /** Creates the files for a font. `range` tells which characters its `unicode-range` allows. */
@@ -54,10 +79,18 @@ export interface Context {
     font: SourceFont,
     settings: Settings,
     range: (character: number) => boolean,
-  ): Promise<Plan | typeof UNUSED>
+    icons?: IconSet,
+  ): Promise<Plan>
 }
 
-const isUsed = ({ characters }: Settings): boolean => characters !== 'all'
+const isUsed = (settings: Settings): boolean =>
+  settings.characters !== 'all' || iconModeOf(settings) !== 'all'
+
+/** Leaves out what has no effect, so that the names of files only change when something else does. */
+const relevantSettings = <T extends Settings>({ keepIcons, ...others }: T) => ({
+  ...others,
+  keepIcons: keepIcons.length > 0 ? keepIcons : undefined,
+})
 
 export async function createContext(
   options: ResolvedOptions,
@@ -72,7 +105,7 @@ export async function createContext(
   // Reading the project is not necessary when all fonts keep their characters in one file.
   const found: Found = everySetting.some(isUsed)
     ? await scanProject({ root, content: options.content, skip: [...outDirs, config.cacheDir, dir] })
-    : { text: '', languages: [] }
+    : { text: '', languages: [], files: [] }
 
   // `preload` only changes HTML files, whose names stay the same.
   const {
@@ -85,8 +118,13 @@ export async function createContext(
     ...relevant
   } = options
   // The CSS of an app names fewer formats. `undefined` is left out, so websites keep the names of their files.
-  const settings = { ...relevant, app: app || undefined, families: [...options.families] }
-  const id = digest(fingerprint([VERSION, TOOLS, found, settings])).slice(0, 8)
+  const settings = {
+    ...relevantSettings(relevant),
+    app: app || undefined,
+    families: [...options.families].map(([name, family]) => [name, relevantSettings(family)]),
+  }
+  const { text, languages } = found
+  const id = digest(fingerprint([VERSION, TOOLS, { text, languages }, settings])).slice(0, 8)
 
   const wanted = new Map<Settings, Characters>()
   const wantedBy = (settings: Settings): Characters => {
@@ -99,23 +137,32 @@ export async function createContext(
     return characters
   }
 
+  let words: Promise<Words> | undefined
+  const icons = new Map<string, IconSet>()
+
   const create = async (
     font: SourceFont,
     label: string,
     characters: number[] | undefined,
     settings: Settings,
     hidden: number[] = [],
+    { glyphs, names }: { glyphs?: number[] | undefined; names?: string[] } = {},
   ): Promise<Piece> => {
     const limits = limitsFor(font, settings.axes)
-    const key = digest(font.key, TOOLS, fingerprint([VERSION, characters, hidden, limits]))
+    const parts = [VERSION, characters, hidden, limits, ...(glyphs ? [glyphs] : [])]
+    const key = digest(font.key, TOOLS, fingerprint(parts))
     const variant = await cache.store(key, `${safeStem(font.file, 'font')}${label}.woff2`, async () => {
       if (!characters && limits.length === 0) return toWoff2(font.data)
-      const data = subset(font, characters && [...characters, ...hidden], limits)
+      const data = subset(font, characters && [...characters, ...hidden], limits, glyphs)
       const missing = missingIn(data, characters ?? font.characters)
       if (missing.length > 0) {
         throw new Error(
           `the new file would lose ${missing.length} characters. Leave the font out with "exclude"`,
         )
+      }
+      const lost = names ? lostNames(font, data, names) : []
+      if (lost.length > 0) {
+        throw new Error(`the new file would lose the icon "${lost[0]}". Leave the font out with "exclude"`)
       }
       return toWoff2(data)
     })
@@ -139,6 +186,25 @@ export async function createContext(
     id,
     accepts: (file) => accepts(file),
     settingsOf: (family) => options.families.get(family.toLowerCase()) ?? options,
+    icons,
+    async readIcons(css, file) {
+      const faces = fontFaces(css)
+      const families = faces.map((face) => descriptor(face, 'font-family') ?? '')
+      const settings = families.map(
+        (family) => options.families.get(familyName(family).toLowerCase()) ?? options,
+      )
+      if (settings.every((one) => iconModeOf(one) === 'all')) return undefined
+      const set = await readIcons({
+        css,
+        file,
+        removes: settings.some((one) => iconModeOf(one) === 'used'),
+        hasRanges: faces.every((face) => descriptor(face, 'unicode-range') !== undefined),
+        keep: [...new Set(settings.flatMap(({ keepIcons }) => keepIcons))].map(iconPattern),
+        readWords: () => (words ??= readWords(found.files)),
+      })
+      if (set) icons.set(set.id, set)
+      return set
+    },
     open(file) {
       let font = fonts.get(file)
       if (!font) {
@@ -158,36 +224,63 @@ export async function createContext(
       }
       return font
     },
-    async plan(font, settings, range) {
+    async plan(font, settings, range, set) {
       const available = font.characters.filter(range)
+      // Characters outside of `unicode-range` are never shown, so they can go in every case.
+      const hidden = font.characters.length > available.length
       const unchanged = font.woff2 && limitsFor(font, settings.axes).length === 0
+      const iconMode = iconModeOf(settings)
       // Glyphs of color fonts are often put together from others, so they stay in one file.
-      const whole = settings.characters === 'all' || font.colored
-      const { first, rest } = whole ? { first: available, rest: [] } : divide(available, wantedBy(settings))
-      if (first.length === 0 && settings.characters === 'used') return UNUSED
+      const found =
+        iconMode === 'all' || font.colored
+          ? undefined
+          : divideIcons(font, available, set, iconMode, keptCharacters(settings.keep))
+      const pieces = found && 'first' in found ? found : undefined
+      const stays = found && 'reason' in found ? found : undefined
+      const mode = pieces ? iconMode : settings.characters
+      const isWhole =
+        settings.characters === 'all' ||
+        font.colored ||
+        // Removing other characters does not touch the icons.
+        (stays !== undefined && !hidden && settings.characters !== 'used')
+      const whole = !pieces && isWhole
+      const { first, rest } =
+        pieces ?? (whole ? { first: available, rest: [] } : divide(available, wantedBy(settings)))
+      const icons = pieces && {
+        kept: pieces.kept,
+        total: pieces.total,
+        names: pieces.names,
+        open: pieces.open,
+        removed: mode === 'used',
+      }
+      if (first.length === 0 && mode === 'used') {
+        return { first: undefined, rest: undefined, characters: [], removed: available, unused: true, icons }
+      }
+      const removable = settings.icons === undefined ? stays?.removable : undefined
       const keep = async (): Promise<Plan> => ({
         first: unchanged ? undefined : await create(font, '', undefined, settings),
         rest: undefined,
         characters: first.length > 0 ? first : available,
         removed: [],
+        ...(stays && { reason: stays.reason }),
+        ...(font.colored && iconMode === 'used' ? { reason: 'fonts with colors stay in one piece' } : {}),
+        removable,
       })
       try {
         if (whole || first.length === 0) return await keep()
-        // Characters outside of `unicode-range` are never shown, so they can go in every case.
-        const hidden = font.characters.length > available.length
         if (rest.length === 0 && !hidden) return await keep()
         const accents = (piece: number[]): number[] =>
-          settings.characters === 'used' ? [] : hiddenAccents(piece, font.characters)
-        const small = await create(font, '', first, settings, accents(first))
-        if (settings.characters === 'used' || rest.length === 0) {
+          pieces || mode === 'used' ? [] : hiddenAccents(piece, font.characters)
+        const small = await create(font, '', first, settings, accents(first), pieces)
+        if (mode === 'used' || rest.length === 0) {
           const before = unchanged ? font.bytes : (await create(font, '', undefined, settings)).bytes
           if (small.bytes >= before) return await keep()
-          return { first: small, rest: undefined, characters: first, removed: rest }
+          return { first: small, rest: undefined, characters: first, removed: rest, icons, removable }
         }
         const complete = unchanged ? font.bytes : (await create(font, '', undefined, settings)).bytes
         if (!isWorthIt(small.bytes, complete)) return await keep()
         const others = await create(font, '-rest', rest, settings, accents(rest))
-        return { first: small, rest: others, characters: first, removed: [] }
+        return { first: small, rest: others, characters: first, removed: [], icons }
       } catch (error) {
         failed(font.file, error)
         return { first: undefined, rest: undefined, characters: available, removed: [] }

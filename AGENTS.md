@@ -28,6 +28,9 @@ Run `npm run check` and `npm test` before you say that something is done.
 | `src/characters.ts`     | Which characters belong in the first file                                |
 | `src/data/languages.ts` | Characters of 481 languages, created by a script. Do not edit it         |
 | `src/pieces.ts`         | Divides characters, and knows how browsers put letters together          |
+| `src/icons.ts`          | Divides icon fonts, and decides which icons the project uses             |
+| `src/ligatures.ts`      | Reads the names of icons from a font, such as `home`                     |
+| `src/words.ts`          | Finds everything in the project that could be the name of an icon        |
 | `src/ranges.ts`         | Reads and writes `unicode-range`                                         |
 | `src/font.ts`           | HarfBuzz, WOFF and WOFF2, and measuring                                  |
 | `src/syntax.ts`         | Reads `@font-face` rules                                                 |
@@ -43,7 +46,8 @@ Run `npm run check` and `npm test` before you say that something is done.
 
 - The license is BUSL-1.1, see [the license in simple words](https://github.com/squeezekit/vite-plugin-squeeze-images/blob/main/docs/license.md). Do not call the project open source. Do not copy code from other projects, because company licenses are sold.
 - Do not change the terms in `LICENSE` below the parameters. The Business Source License forbids it.
-- Never lose a character with `'split'` or `'all'`. `missingIn` checks every new file.
+- Never lose a character or an icon with `'split'` or `'all'`. `missingIn` checks every new file.
+- Only `icons: 'used'` removes icons, never `characters: 'used'`. A missing icon is a visible mistake.
 - Leave a font as it was when something about it is not understood, and say why in the report.
 - Only add dependencies that are maintained and have a permissive license, such as MIT or Apache 2.0.
 - Never delete files from the cache of a user.
@@ -71,6 +75,15 @@ Run `npm run check` and `npm test` before you say that something is done.
 - `readStyles()` in `@squeezekit/core/pages` finds everything that a page could load, for a budget. It does not know which text gets which font, so it is not enough for preload links.
 - Compare `src/cascade.ts` with `getComputedStyle()` in a browser when you change it. Random pages with random CSS find mistakes fast. They need `<meta name="viewport">`, or phones are 980 pixels wide.
 - `id` does not contain `preload`, because it only changes HTML files.
+- Rolldown calls `buildStart` again for each output. A new context there reads the files of the first output, gives the stylesheet another name, and the HTML keeps the old one. So `watchChange` starts a new one.
+- Which icons are used has to be known in `transform`, because the name of the CSS file depends on it. The finished output can only give a warning.
+- A stylesheet with icons gets a second mark, `#sqk-<id>_<icons>`. One without icons keeps a single one, so its name does not change.
+- Stylesheets name all icons, also a Sass file in the project that defines them. So they never say that an icon is used, except for `content` in other stylesheets, `composes` and `@extend`.
+- Normal words are names of Material Icons. In six projects, 121 to 396 of 2,122 names were somewhere in the code. So a name of a ligature has to stand alone.
+- Browsers take the height of a line from the first font whose range contains a space, even when the font has none. Without a space in the range of the first file, icons move by a few pixels.
+- HarfBuzz keeps every ligature that the letters of a font can write, and that is all of them. `glyphs` in `subset()` turns this off, so every glyph has to be in the list, also those that features show. `lostNames` checks the result.
+- Some icon fonts have more ligatures than their table can address, such as `lucide-static` 1.96. HarfBuzz and browsers ignore such a table, and `subset()` leaves it out.
+- Compare icons in a browser as pixels, before and after. Test one font with classes and one with words.
 - Import only types from `vite` in `@squeezekit/core`. While you develop, it can be a link, and would load a second copy of Vite.
 
 `docs/options.md` has to match `src/options.ts`. `test/docs.test.ts` checks this, and also examples and links in the documents.

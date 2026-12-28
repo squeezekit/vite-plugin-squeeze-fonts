@@ -3,6 +3,7 @@ import { createRequire } from 'node:module'
 import { inflateSync } from 'node:zlib'
 import * as harfbuzz from 'harfbuzzjs'
 import { compress, decompress } from 'woff2-encoder'
+import { isReadable } from './ligatures.ts'
 import type { AxisLimit } from './options.ts'
 
 const require = createRequire(import.meta.url)
@@ -124,6 +125,8 @@ interface SubsetExports {
   hb_set_invert(set: number): void
   hb_subset_input_create_or_fail(): number
   hb_subset_input_unicode_set(input: number): number
+  hb_subset_input_glyph_set(input: number): number
+  hb_subset_input_set_flags(input: number, flags: number): void
   hb_subset_input_set(input: number, kind: number): number
   hb_subset_input_pin_axis_location(input: number, face: number, tag: number, value: number): number
   hb_subset_input_set_axis_range(
@@ -137,12 +140,21 @@ interface SubsetExports {
   hb_subset_or_fail(face: number, input: number): number
 }
 
-const SET = { nameId: 4, layoutFeature: 6 }
+const SET = { droppedTable: 3, nameId: 4, layoutFeature: 6 }
+const NO_LAYOUT_CLOSURE = 0x200
 const WRITABLE = 2
 /** Copyright, license and the address of the license. The Open Font License wants them to stay. */
 const LICENSE_NAMES = [0, 13, 14]
 
 let subsetter: WebAssembly.Module | undefined
+
+/** Tables with features that HarfBuzz cannot read. */
+function brokenTables(data: Uint8Array): string[] {
+  const face = faceOf(data)
+  return (['GSUB', 'GPOS'] as const).filter(
+    (table) => (face.referenceTable(table)?.length ?? 0) > 0 && !isReadable(face, table),
+  )
+}
 
 const tagOf = (name: string): number => Buffer.from(name.padEnd(4)).readUInt32BE(0) | 0
 
@@ -157,11 +169,15 @@ export function limitsFor(font: Font, limits: Record<string, AxisLimit>): [tag: 
   })
 }
 
-/** Makes a font with fewer characters or smaller axes. `characters` can be left out to keep all of them. */
+/**
+ * Makes a font with fewer characters or smaller axes. `characters` can be left out to keep all of them.
+ * With `glyphs`, only these stay besides the characters, and not every glyph that features can show.
+ */
 export function subset(
   font: Font,
   characters: Iterable<number> | undefined,
   limits: [tag: string, limit: AxisLimit][] = [],
+  glyphs?: Iterable<number>,
 ): Uint8Array {
   subsetter ??= new WebAssembly.Module(readFileSync(require.resolve('harfbuzzjs/dist/harfbuzz-subset.wasm')))
   // A new instance costs a millisecond. In exchange, nothing has to be freed, and no call can harm another.
@@ -178,6 +194,11 @@ export function subset(
   else {
     hb.hb_set_clear(unicodes)
     hb.hb_set_invert(unicodes)
+  }
+  if (glyphs) {
+    hb.hb_subset_input_set_flags(input, NO_LAYOUT_CLOSURE)
+    const wanted = hb.hb_subset_input_glyph_set(input)
+    for (const glyph of glyphs) hb.hb_set_add(wanted, glyph)
   }
   // By default, features such as `ss01` get lost.
   const features = hb.hb_subset_input_set(input, SET.layoutFeature)
@@ -197,7 +218,14 @@ export function subset(
     }
   }
 
-  const result = hb.hb_subset_or_fail(face, input)
+  let result = hb.hb_subset_or_fail(face, input)
+  if (!result) {
+    // Some tools write tables with too many ligatures. Browsers show the font without them.
+    const broken = brokenTables(font.data)
+    const dropped = hb.hb_subset_input_set(input, SET.droppedTable)
+    for (const table of broken) hb.hb_set_add(dropped, tagOf(table))
+    if (broken.length > 0) result = hb.hb_subset_or_fail(face, input)
+  }
   if (!result) throw new Error('HarfBuzz could not make it smaller')
   const blob = hb.hb_face_reference_blob(result)
   const start = hb.hb_blob_get_data(blob, 0)

@@ -6,6 +6,12 @@ This project follows [Semantic Versioning](https://semver.org).
 
 - Adds [`app`](docs/options.md#app) for mobile apps, for example with Capacitor. Each font becomes one file with all of its characters, and originals that nothing uses any more are left out
 - Adds [`preload`](docs/options.md#preload), which writes `<link rel="preload">` for the fonts that the first view of a page needs. It is off by default
+- Divides icon fonts whose icons have classes, such as Font Awesome. The icons that your files name are in the first file, and browsers load the others only when a page shows one. Before, every page loaded all of them
+- Adds [`icons`](docs/options.md#icons) and [`keepIcons`](docs/options.md#keepicons). `icons: 'used'` keeps only the icons that your files name, also in fonts that show an icon for a word, such as Material Symbols
+- Keeps the icons of a font with `characters: 'used'`. Before, icons from a package were removed, although the site showed them
+- Can change fonts with a broken table of ligatures, such as Lucide. Before, they stopped the build
+- No longer spends 40 seconds on Material Symbols to find out that it cannot be divided
+- Reads the project only once when a build has several outputs, and skips their folders. Before, a page could name a stylesheet that did not exist
 - Finds fonts when their names have parentheses or quotes, such as `Font (1).woff2`
 - Writes the fonts in Vite's manifest in the same order in every build
 

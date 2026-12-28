@@ -36,6 +36,79 @@ export interface TestFont {
   width?: number
   /** Adds an empty table, for example to look like a font with colors. */
   table?: string
+  /** Words, and the character whose drawing browsers show for them. */
+  ligatures?: Record<string, string>
+  /** Characters, and the one with their other drawing. Only a feature shows that one. */
+  variants?: Record<string, string>
+  /** Writes a wrong address into the table with the ligatures, or says that it has more of them. */
+  broken?: 'address' | 'amount'
+}
+
+/** A table with one lookup for ligatures, and one for other drawings. */
+function gsub(
+  glyphOf: (char: string) => number,
+  { ligatures = {}, variants = {}, broken }: TestFont,
+): Buffer {
+  /** Puts tables behind a list of their addresses. `start` is what comes before the list. */
+  const withOffsets = (start: Buffer, tables: Buffer[]): Buffer => {
+    let offset = start.length + tables.length * 2
+    const offsets = tables.map((data) => {
+      offset += data.length
+      return offset - data.length
+    })
+    return Buffer.concat([start, u16(...offsets), ...tables])
+  }
+  const covering = (type: number, content: Buffer, glyphs: number[]): Buffer =>
+    Buffer.concat([u16(type, 4 + content.length), content, u16(1, glyphs.length, ...glyphs)])
+  const lookup = (type: number, subtable: Buffer): Buffer => withOffsets(u16(type, 0, 1), [subtable])
+
+  const byFirst = new Map<number, [word: string, char: string][]>()
+  for (const entry of Object.entries(ligatures)) {
+    const first = glyphOf(entry[0][0]!)
+    byFirst.set(first, [...(byFirst.get(first) ?? []), entry])
+  }
+  const firsts = [...byFirst.keys()].toSorted((a, b) => a - b)
+  const sets = firsts.map((first) =>
+    withOffsets(
+      u16(byFirst.get(first)!.length),
+      // The first one that fits counts, so `star_half` comes before `star`.
+      byFirst
+        .get(first)!
+        .toSorted(([a], [b]) => b.length - a.length)
+        .map(([word, char]) => u16(glyphOf(char), word.length, ...Array.from(word.slice(1), glyphOf))),
+    ),
+  )
+  const covered = broken === 'amount' ? [...firsts, ...firsts.map((_, i) => firsts.at(-1)! + i + 1)] : firsts
+  let offset = 6 + sets.length * 2 + 4 + covered.length * 2
+  const offsets = sets.map((set) => (offset += set.length) - set.length)
+  const liga = covering(
+    1,
+    u16(sets.length, ...(broken === 'address' ? offsets.map(() => 0xfff0) : offsets)),
+    covered,
+  )
+  const pairs = Object.entries(variants)
+    .map(([from, to]) => [glyphOf(from), glyphOf(to)] as const)
+    .toSorted(([a], [b]) => a - b)
+  const single = covering(
+    2,
+    u16(pairs.length, ...pairs.map(([, to]) => to)),
+    pairs.map(([from]) => from),
+  )
+  const lookups = withOffsets(u16(2), [lookup(4, Buffer.concat([liga, ...sets])), lookup(1, single)])
+  const scripts = Buffer.concat([u16(1), Buffer.from('DFLT'), u16(8, 4, 0, 0, 0xffff, 2, 0, 1)])
+  const features = Buffer.concat([
+    u16(2),
+    Buffer.from('liga'),
+    u16(14),
+    Buffer.from('ss01'),
+    u16(20, 0, 1, 0, 0, 1, 1),
+  ])
+  return Buffer.concat([
+    u16(1, 0, 10, 10 + scripts.length, 10 + scripts.length + features.length),
+    scripts,
+    features,
+    lookups,
+  ])
 }
 
 /** Draws a TrueType font. Its glyphs are random shapes, so that every character has a size in the file. */
@@ -64,12 +137,16 @@ export function testFont(characters: string, options: TestFont = {}): Buffer {
   const offsets = [0]
   for (const data of glyphs) offsets.push(offsets.at(-1)! + data.length)
 
+  const others = Object.values(options.variants ?? {}).flatMap(codes)
+  const groups = list.flatMap((character, i) =>
+    others.includes(character) ? [] : [u32(character, character, i + 1)],
+  )
   const cmap = Buffer.concat([
     u16(0, 1, 3, 10),
     u32(12),
     u16(12, 0),
-    u32(16 + list.length * 12, 0, list.length),
-    ...list.map((character, i) => u32(character, character, i + 1)),
+    u32(16 + groups.length * 12, 0, groups.length),
+    ...groups,
   ])
   const names = [
     [0, 'Copyright 2026 Test'],
@@ -116,6 +193,7 @@ export function testFont(characters: string, options: TestFont = {}): Buffer {
     name: nameTable,
     post: Buffer.concat([u32(0x30000), Buffer.alloc(28)]),
     ...(table ? { [table]: Buffer.alloc(16) } : {}),
+    ...(options.ligatures ? { GSUB: gsub((char) => list.indexOf(char.codePointAt(0)!) + 1, options) } : {}),
   }
   const entries = Object.entries(tables).toSorted(([a], [b]) => (a < b ? -1 : 1))
   const power = 2 ** Math.floor(Math.log2(entries.length))

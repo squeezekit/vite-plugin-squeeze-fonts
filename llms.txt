@@ -6,9 +6,11 @@ Install it with `npm install -D @squeezekit/vite-plugin-squeeze-fonts` and add `
 
 Important details:
 
-- No characters are lost by default. `characters: 'used'` removes those that the files of the project do not use, so never set it on a site that shows names or texts of users.
+- No characters or icons are lost by default. `characters: 'used'` removes characters that the files of the project do not use, so never set it on a site that shows names or texts of users.
 - The letters of the languages in `<html lang="…">` are always in the first file. `languages: ['tr', 'en']` sets them.
 - It works with CSS, Sass, Tailwind CSS and `<style>` in HTML files. Fonts that a script loads with `new FontFace()` stay as they are.
+- Icon fonts with classes, such as Font Awesome, are divided too: the icons whose classes are in the files of the project come first, and no icon is lost. Fonts that show an icon for a word, such as Material Symbols, stay whole.
+- `icons: 'used'` removes the icons that the files of the project do not name, in both kinds of fonts. Names from a database or from packages in `node_modules` have to be in `keepIcons`, such as `['fa-user', 'fa-arrow-*']` or `['home']`.
 - Text on a canvas needs `document.fonts.load()` with the text, or `characters: 'all'`.
 - For mobile apps with Capacitor, use `app: true` or `SQUEEZEKIT_FONT_APP=1`. Each font is then one file with all characters, and originals that nothing uses are removed.
 - `preload: true` adds `<link rel="preload">` to the HTML files of a build, for at most two fonts that the first text of a page needs. It does nothing for HTML that a framework writes, such as SvelteKit.
@@ -19,7 +21,7 @@ Important details:
 ## Documentation
 
 - [Options](docs/options.md): every option with type, default and example, and the environment variables
-- [How it works](docs/how-it-works.md): the build steps, what to know about browsers and limits, preload links, and mobile apps with Capacitor
+- [How it works](docs/how-it-works.md): the build steps, what to know about browsers and limits, icon fonts, preload links, and mobile apps with Capacitor
 
 ## Optional
 

@@ -10,10 +10,11 @@ import {
   withoutMarkers,
   type Declaration,
 } from '@squeezekit/core'
-import { UNUSED, type Context, type Plan, type SourceFont } from './context.ts'
+import type { Context, Plan, SourceFont } from './context.ts'
 import { addToLists, fallbackFace, readChoices, type Choice } from './fallback.ts'
 import { limitsFor, measure } from './font.ts'
-import type { Settings } from './options.ts'
+import { isPrivate, namesOf, type DividedFont, type IconSet } from './icons.ts'
+import { iconModeOf, type Settings } from './options.ts'
 import { looseAccents } from './pieces.ts'
 import { formatRanges, inRanges, parseRanges } from './ranges.ts'
 import { descriptor, familyName, fontFaces, splitItems, weightsOf, type FontFace } from './syntax.ts'
@@ -23,11 +24,15 @@ export const FONT_FILE = /\.(?:woff2?|ttf|otf)$/i
 export const ANY_FONT_FILE = /\.(?:woff2?|ttf|otf|eot|svg)$/i
 
 /** Step 1: marks the fonts in the CSS that Vite compiled. */
-export const markFonts = (css: string, id: string, assetName: (reference: string) => string): string =>
+export const markFonts = (
+  css: string,
+  ids: readonly string[],
+  assetName: (reference: string) => string,
+): string =>
   replaceDeclarations(css, ({ property, value }) => {
     if (property.toLowerCase() !== 'src') return undefined
     const marked = replaceUrls(value, (url) =>
-      isLocalUrl(url, FONT_FILE, assetName, true) ? `url("${mark(url, id)}")` : undefined,
+      isLocalUrl(url, FONT_FILE, assetName, true) ? `url("${ids.reduce(mark, url)}")` : undefined,
     )
     return marked === value ? undefined : `${property}:${marked}`
   })
@@ -52,6 +57,8 @@ interface FontFile {
 interface Source extends FontFile {
   /** What `src` says about it. */
   text: string
+  /** What the stylesheet of the rule says about icons. */
+  icons: IconSet | undefined
   local: string[]
 }
 
@@ -81,6 +88,7 @@ interface Sheet {
   families: Set<string>
 }
 
+const SPACE = 0x20
 /** Arial and the others have no letters above this. */
 const LAST_LOCAL = 0x2e80
 
@@ -95,6 +103,9 @@ export class Stylesheets {
   readonly #handmade = new Set<string>()
   /** The new files that browsers only load for rare characters. */
   readonly rest = new Set<string>()
+  readonly icons: DividedFont[] = []
+  /** The names of all icons, when `keepIcons` has to be checked. */
+  readonly iconNames = new Set<string>()
   #fallbacks: Map<string, string[]> | undefined
 
   constructor(context: Context) {
@@ -146,7 +157,7 @@ export class Stylesheets {
       }
     }
     const names = new Map([...fallbacks.keys()].map((key) => [key, this.#families.get(key)!.name]))
-    return unmarkAll(addToLists(result, names), this.#context.id)
+    return unmarkAll(addToLists(result, names), [this.#context.id, ...this.#context.icons.keys()])
   }
 
   #facesFor({ name, fonts, settings }: Family, local: Exclude<Choice, false>): string[] {
@@ -201,6 +212,8 @@ export class Stylesheets {
     const font = await this.#context.open(source.file)
     if (!font) return undefined
     const settings = this.#context.settingsOf(family)
+    if (settings.keepIcons.length > 0)
+      for (const name of namesOf(font, source.icons)) this.iconNames.add(name)
     const known = this.#families.get(key) ?? { name: family, settings, fonts: [], removed: new Set<number>() }
     this.#families.set(key, known)
     sheet.families.add(key)
@@ -209,12 +222,22 @@ export class Stylesheets {
     const replaced = (files: FontFile[], by: string[]): void => {
       for (const { name, file } of files) output.replaced(name, file, by)
     }
-    const plan: Plan | typeof UNUSED = font.locked
+    const plan: Plan = font.locked
       ? { first: undefined, rest: undefined, characters: font.characters.filter(allowed), removed: [] }
-      : await this.#context.plan(font, settings, allowed)
+      : await this.#context.plan(font, settings, allowed, source.icons)
     if (font.locked) skip(font.locked)
-    if (plan === UNUSED) {
-      for (const character of font.characters) if (allowed(character)) known.removed.add(character)
+    if (plan.icons) {
+      const { icons: set } = source
+      const { names, removed } = plan.icons
+      const others = new Set(plan.rest?.characters ?? plan.removed)
+      this.icons.push({ family, font, set, others, names, removed })
+      report.icons(font.file, plan.icons, font.bytes, plan.first?.bytes ?? 0)
+    }
+    for (const character of plan.removed) {
+      // Text can have a sun or an arrow, and does not get them from an icon font.
+      if (!plan.icons || isPrivate(character)) known.removed.add(character)
+    }
+    if (plan.unused) {
       report.optimized(font.file, { before: font.bytes, first: 0, rest: 0 })
       replaced([source, ...others], [])
       return ''
@@ -225,11 +248,14 @@ export class Stylesheets {
       italic: /italic|oblique/i.test(descriptor(face, 'font-style') ?? ''),
       characters: plan.characters,
     })
-    for (const character of plan.removed) known.removed.add(character)
     const { first, rest } = plan
+    if (plan.reason && iconModeOf(settings) === 'used') {
+      report.note(`stays ${font.file}`, `${report.relative(font.file)} stays as it is: ${plan.reason}`)
+    }
+    if (plan.removable) report.canRemoveIcons(font.file, plan.removable, font.bytes)
     if (!first) {
       if (font.locked || !font.woff2) return undefined
-      skip('a smaller file would not help')
+      skip(plan.reason ?? 'a smaller file would not help')
       // With `tech()`, web views that cannot show the first file load another one.
       if (others.length === 0 || /\btech\(/i.test(source.text)) return undefined
       replaced(others, [source.name])
@@ -248,6 +274,10 @@ export class Stylesheets {
     replaced([source, ...others], [main.name, ...(other ? [other.name] : [])])
     const weights = limitedWeights(font, settings)
     const cut = first.characters.length < font.characters.filter(allowed).length
+    // Browsers take the height of a line from the first font whose range has a space, even when the font has
+    // none. Most icon fonts have none, and icons would move by a few pixels.
+    const withSpace =
+      plan.icons && allowed(SPACE) ? [...new Set([SPACE, ...first.characters])] : first.characters
     const own = new Set(first.characters)
     const all = new Set(font.characters)
     // Later rules win, so the ranges of `rest` can include characters of `first`.
@@ -265,12 +295,14 @@ export class Stylesheets {
       formatRanges(
         [...characters, ...looseAccents(characters)].toSorted((a, b) => a - b),
         mayClose,
+        // Icon fonts have gaps everywhere, and nobody writes text with them. So short lists are better.
+        plan.icons ? 40 : undefined,
       )
     const rule = (url: string, ranges: string | undefined): string =>
       writeFace(face, src, { file: `url(${url}) format("woff2")`, ranges, weights, local: source.local })
     return (
       (rest ? rule(other!.url, rangesOf(rest.characters, free)) : '') +
-      rule(main.url, cut ? rangesOf(first.characters, empty) : rangeText)
+      rule(main.url, cut ? rangesOf(withSpace, empty) : rangeText)
     )
   }
 
@@ -290,7 +322,8 @@ export class Stylesheets {
       if (/^data:/i.test(clean)) return 'a part of the CSS file'
       if (!isMarkedFor(url, id)) return 'browsers load another file first'
       const found = findOutput(unmark(url, id), output.fileName, output.sourceOf)
-      return found ? { ...found, text: text.trim(), local } : 'file not found'
+      const [, icons] = [...this.#context.icons].find(([one]) => isMarkedFor(url, one)) ?? []
+      return found ? { ...found, text: text.trim(), icons, local } : 'file not found'
     }
     return 'file not found'
   }
@@ -306,8 +339,8 @@ export class Stylesheets {
   }
 }
 
-const unmarkAll = (css: string, id: string): string =>
-  css.replace(/#sqk-[\da-f_]+/g, (marker) => unmark(marker, id))
+const unmarkAll = (css: string, ids: readonly string[]): string =>
+  css.replace(/#sqk-[\da-f_]+/g, (marker) => ids.reduce(unmark, marker))
 
 const nameOf = (file: string): string =>
   file.slice(Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\')) + 1)

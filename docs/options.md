@@ -52,6 +52,36 @@ import squeezeFonts from '@squeezekit/vite-plugin-squeeze-fonts'
 squeezeFonts({ content: ['../translations', '../ui/src'] })
 ```
 
+## Icon fonts
+
+### `icons`
+
+**Type:** `'split' | 'all' | 'used'`\
+**Default:** `undefined`
+
+What happens with the icons of fonts such as Font Awesome or Material Symbols.
+
+- `'split'` keeps all icons. Those whose class is in your files are in a first file. Browsers load the others only when a page shows one. Fonts that show an icon for a word, such as Material Symbols, stay in one file.
+- `'all'` keeps all icons in one file.
+- `'used'` removes the icons whose names are not in your files or in [`keepIcons`](#keepicons). The report says how many stay.
+
+Without this option, it is `'all'` when [`characters`](#characters-1) is `'all'`, and `'split'` otherwise. So no icon is removed until you ask for it, also not with `characters: 'used'`.
+
+```ts
+import squeezeFonts from '@squeezekit/vite-plugin-squeeze-fonts'
+
+squeezeFonts({ icons: 'used', keepIcons: ['fa-user', 'fa-arrow-*'] })
+```
+
+[Icon fonts](how-it-works.md#icon-fonts) explains how names are found, and which ones the plugin cannot find.
+
+### `keepIcons`
+
+**Type:** `string | string[]`\
+**Default:** `[]`
+
+Names of icons that your files do not contain as a whole, for example because they come from a database. This is the class, such as `'fa-user'`, or the word, such as `'home'`. `*` stands for any text. These icons are in the first file, and always stay with `icons: 'used'`.
+
 ## Fonts
 
 ### `axes`
@@ -77,7 +107,7 @@ A family that already has a fallback, such as `Inter Fallback`, keeps it.
 **Type:** `Record<string, FamilyOptions>`\
 **Default:** `{}`
 
-Other settings for single families, by the name in `font-family`. `characters`, `languages`, `keep`, `axes` and `fallback` are possible. Everything else comes from the main options.
+Other settings for single families, by the name in `font-family`. `characters`, `languages`, `keep`, `icons`, `keepIcons`, `axes` and `fallback` are possible. Everything else comes from the main options.
 
 ```ts
 import squeezeFonts from '@squeezekit/vite-plugin-squeeze-fonts'
@@ -113,7 +143,7 @@ Never change font files that match.
 
 For builds that go into a mobile app, for example with [Capacitor](how-it-works.md#mobile-apps-with-capacitor). A browser only loads the files that a page needs, but an app contains all of them, so a second file only makes it larger. With `app: true`, each font becomes one WOFF2 file:
 
-- [`characters`](#characters-1) is `'all'`, so no character is lost.
+- [`characters`](#characters-1) is `'all'`, so no character and no icon is lost.
 - Originals are removed from the output when nothing else uses them, and so are other formats of the same font, such as WOFF.
 - The build warns about originals in `public/`, because Vite copies that folder into the app as it is.
 
@@ -193,5 +223,6 @@ They win over the options.
 | `SQUEEZEKIT_FONT_DISABLE`     | `1` turns the plugin off                                                                |
 | `SQUEEZEKIT_FONT_APP`         | `1` turns [`app`](#app) on, and `0` turns it off                                        |
 | `SQUEEZEKIT_FONT_CHARACTERS`  | [`characters`](#characters-1), but not for [`families`](#families) with their own value |
+| `SQUEEZEKIT_FONT_ICONS`       | [`icons`](#icons), but not for [`families`](#families) with their own value             |
 | `SQUEEZEKIT_FONT_CACHE_DIR`   | [`cacheDir`](#cachedir)                                                                 |
 | `SQUEEZEKIT_FONT_CONCURRENCY` | [`concurrency`](#concurrency)                                                           |

@@ -6,6 +6,9 @@ import { LANGUAGES } from './data/languages.ts'
 /** What happens with characters that the site does not seem to need. */
 export type CharacterMode = 'split' | 'all' | 'used'
 
+/** What happens with the icons of an icon font that the site does not seem to need. */
+export type IconMode = 'split' | 'all' | 'used'
+
 /** One value, or the smallest and the largest one. */
 export type AxisLimit = number | readonly [min: number, max: number]
 
@@ -32,6 +35,22 @@ export interface FamilyOptions {
    * or ranges, such as `'U+0400-04FF'`.
    */
   keep?: string | string[]
+  /**
+   * What happens with icon fonts, such as Font Awesome or Material Symbols.
+   *
+   * - `'split'` keeps all icons. Those whose class is in your files are in a first file. Browsers
+   *   load the others only when a page shows one. Fonts that show an icon for a word, such as
+   *   Material Symbols, stay in one file.
+   * - `'all'` keeps all icons in one file.
+   * - `'used'` removes the icons whose names are not in your files or `keepIcons`.
+   * @default 'all' when `characters` is 'all', and 'split' otherwise
+   */
+  icons?: IconMode
+  /**
+   * Names of icons that your files do not contain as a whole, such as `['fa-user', 'fa-arrow-*']`
+   * or `['home']`. They are in the first file, and always stay with `icons: 'used'`.
+   */
+  keepIcons?: string | string[]
   /**
    * Makes variable fonts smaller. `{ wght: [400, 700] }` keeps a part of an axis,
    * and `{ opsz: 14 }` replaces an axis by one value.
@@ -100,6 +119,9 @@ export interface Settings {
   /** Undefined means: the languages of the site. */
   languages: string[] | undefined
   keep: string[]
+  /** Undefined means: like `characters`, but never `'used'`. */
+  icons: IconMode | undefined
+  keepIcons: string[]
   axes: Record<string, AxisLimit>
   fallback: boolean | LocalFont
 }
@@ -119,6 +141,10 @@ export interface ResolvedOptions extends Settings {
   disabled: boolean
 }
 
+/** Nobody loses an icon without asking for it, so `characters: 'used'` does not count for icons. */
+export const iconModeOf = ({ icons, characters }: Settings): IconMode =>
+  icons ?? (characters === 'all' ? 'all' : 'split')
+
 export const NAME = '@squeezekit/vite-plugin-squeeze-fonts'
 const ENV = 'SQUEEZEKIT_FONT_'
 
@@ -129,6 +155,8 @@ export const defaultSettings: Settings = {
   characters: 'split',
   languages: undefined,
   keep: [],
+  icons: undefined,
+  keepIcons: [],
   axes: {},
   fallback: true,
 }
@@ -202,6 +230,15 @@ function parseSettings(input: FamilyOptions, defaults: Settings, label: (key: st
     if (parseKeep(value)) continue
     throw check.error(`${label('keep')} has the range ${show(value)}, but ranges look like "U+0400-04FF".`)
   }
+  if (merged.icons !== undefined) check.oneOf(merged.icons, MODES, label('icons'))
+  merged.keepIcons =
+    input.keepIcons === undefined ? defaults.keepIcons : listOf(input.keepIcons, label('keepIcons'))
+  for (const name of merged.keepIcons) {
+    if (/^[^\s.,]+$/.test(name)) continue
+    throw check.error(
+      `${label('keepIcons')} has ${show(name)}, but it needs one name for each icon, such as "fa-user" or "home".`,
+    )
+  }
   merged.axes = parseAxes(merged.axes, label('axes'))
   check.oneOf(merged.fallback, [true, false, ...LOCAL_FONTS], label('fallback'))
   return merged
@@ -218,9 +255,9 @@ export function resolveOptions(
   check.flag(app, '"app"')
   const preload = input.preload ?? false
   check.flag(preload, '"preload"')
-  const { characters, languages, keep, axes, fallback } = input
+  const { characters, languages, keep, icons, keepIcons, axes, fallback } = input
   const settings = parseSettings(
-    given({ characters, languages, keep, axes, fallback }) as FamilyOptions,
+    given({ characters, languages, keep, icons, keepIcons, axes, fallback }) as FamilyOptions,
     { ...defaultSettings, ...(app ? APP_DEFAULTS : {}) },
     (key) => `"${key}"`,
   )
@@ -228,6 +265,11 @@ export function resolveOptions(
   if (mode) {
     check.oneOf(mode, MODES, `${ENV}CHARACTERS`)
     settings.characters = mode as CharacterMode
+  }
+  const iconMode = env[`${ENV}ICONS`]
+  if (iconMode) {
+    check.oneOf(iconMode, MODES, `${ENV}ICONS`)
+    settings.icons = iconMode as IconMode
   }
 
   const families: ResolvedOptions['families'] = new Map()

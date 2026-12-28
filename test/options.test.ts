@@ -11,6 +11,8 @@ describe('options', () => {
       characters: 'split',
       languages: undefined,
       keep: [],
+      icons: undefined,
+      keepIcons: [],
       axes: {},
       fallback: true,
       preload: false,
@@ -30,6 +32,9 @@ describe('options', () => {
     [{ languages: ['turkish'] }, 'Use a code such as "tr"'],
     [{ keep: '' }, 'not empty'],
     [{ keep: 'U+20-10' }, 'ranges look like "U+0400-04FF"'],
+    [{ icons: 'none' }, '"icons" must be one of "split", "all", "used"'],
+    [{ keepIcons: 'fa-user fa-home' }, 'one name for each icon'],
+    [{ keepIcons: ['.fa-user'] }, 'one name for each icon'],
     [{ axes: { weight: 400 } }, 'four characters'],
     [{ axes: { wght: [700, 400] } }, '[smallest, largest]'],
     [{ axes: { wght: '400' } }, '[smallest, largest]'],
@@ -57,6 +62,8 @@ describe('options', () => {
 
   it('reads environment variables', () => {
     expect(resolve({}, { SQUEEZEKIT_FONT_CHARACTERS: 'all' }).characters).toBe('all')
+    expect(resolve({ icons: 'used' }, { SQUEEZEKIT_FONT_ICONS: 'all' }).icons).toBe('all')
+    expect(() => resolve({}, { SQUEEZEKIT_FONT_ICONS: 'x' })).toThrow('SQUEEZEKIT_FONT_ICONS')
     expect(resolve({}, { SQUEEZEKIT_FONT_CACHE_DIR: 'x', SQUEEZEKIT_FONT_CONCURRENCY: '2' })).toMatchObject({
       cacheDir: 'x',
       concurrency: 2,

@@ -19,6 +19,14 @@ export class Characters {
     return this
   }
 
+  /** Adds a value of the `keep` option. */
+  addKept(value: string): this {
+    const kept = parseKeep(value)
+    if (kept && 'text' in kept) this.add(kept.text)
+    else if (kept) this.addRanges(kept.ranges)
+    return this
+  }
+
   has(character: number): boolean {
     return this.#single.has(character) || inRanges(this.#ranges, character)
   }
@@ -62,6 +70,13 @@ export function parseKeep(value: string): { text: string } | { ranges: Range[] }
   return ranges && { ranges }
 }
 
+/** The characters in the `keep` option, as a test. */
+export function keptCharacters(keep: readonly string[]): (character: number) => boolean {
+  const kept = new Characters()
+  for (const value of keep) kept.addKept(value)
+  return (character) => kept.has(character)
+}
+
 export interface CharacterSettings {
   /** Characters from the files of the project. */
   text: string
@@ -76,10 +91,6 @@ export function firstCharacters({ text, languages, keep }: CharacterSettings): C
   const composed = text + text.normalize('NFC')
   const result = new Characters().add(BASIC).add(bothCases(composed, known))
   for (const language of known) result.add(LANGUAGES[language]!)
-  for (const value of keep) {
-    const kept = parseKeep(value)
-    if (kept && 'text' in kept) result.add(kept.text)
-    else if (kept) result.addRanges(kept.ranges)
-  }
+  for (const value of keep) result.addKept(value)
   return result
 }

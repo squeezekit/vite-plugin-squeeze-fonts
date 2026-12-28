@@ -44,6 +44,8 @@ const ACCENT = /\p{Script=Inherited}/u
 
 const textOf = (character: number): string => String.fromCodePoint(character)
 
+export const isInvisible = (character: number): boolean => INVISIBLE.test(textOf(character))
+
 /** Whether browsers can put a letter together from others that are in a file. */
 function canBeBuilt(character: number, has: (character: number) => boolean): boolean {
   const parts = [...textOf(character).normalize('NFD')]

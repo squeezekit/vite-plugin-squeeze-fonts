@@ -4,6 +4,7 @@
  */
 import { firstCharacters } from './characters.ts'
 import { openFont, subset, toWoff2 } from './font.ts'
+import { ligaturesOf, namedShare } from './ligatures.ts'
 import { divide, hiddenAccents, isWorthIt } from './pieces.ts'
 
 export interface TriedFont {
@@ -18,7 +19,8 @@ export async function tryFont(input: Buffer, text: string, languages: string[]):
   const font = await openFont(input)
   if (font.locked) return { bytes: input.length, reason: font.locked }
   const whole = input.toString('latin1', 0, 4) === 'wOF2' ? input.length : (await toWoff2(font.data)).length
-  if (font.colored) return { bytes: Math.min(whole, input.length) }
+  // Letters write the names of all icons, so none of them can go.
+  if (font.colored || namedShare(ligaturesOf(font)) >= 0.9) return { bytes: Math.min(whole, input.length) }
   const { first } = divide(font.characters, firstCharacters({ text, languages, keep: [] }))
   if (first.length === 0) return { bytes: Math.min(whole, input.length) }
   const { length } = await toWoff2(subset(font, [...first, ...hiddenAccents(first, font.characters)]))

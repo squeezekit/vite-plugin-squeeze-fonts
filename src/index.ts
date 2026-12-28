@@ -12,12 +12,14 @@ import {
 import type { Plugin, ResolvedConfig } from 'vite'
 import { createContext, type Context } from './context.ts'
 import { replacePreloads, replaceStyles, stylesIn } from './html.ts'
+import { classNames, iconPattern, iconRules, namedInOutput } from './icons.ts'
 import { NAME, resolveOptions, type FontOptions } from './options.ts'
 import { addPreloads, finishedBuild, isInside } from './preload.ts'
 import { Report } from './report.ts'
 import { ANY_FONT_FILE, FONT_FILE, Stylesheets, markFonts, type Output } from './stylesheets.ts'
+import { takeStyles, wordsIn } from './words.ts'
 
-export type { AxisLimit, CharacterMode, FamilyOptions, FontOptions, LocalFont } from './options.ts'
+export type { AxisLimit, CharacterMode, FamilyOptions, FontOptions, IconMode, LocalFont } from './options.ts'
 
 /** Characters that the output contains, but that a font lost. */
 function lost(texts: string[], removed: ReadonlySet<number>): string[] {
@@ -53,7 +55,10 @@ export function squeezeFonts(options: FontOptions = {}): Plugin[] {
   const contextOf = (environment: string): Promise<Context> => {
     let context = contexts.get(environment)
     if (!context) {
-      const outDirs = [config, ...Object.values(config.environments)].map(({ build }) => build.outDir)
+      const outDirs = [config, ...Object.values(config.environments)].flatMap(({ build }) => [
+        build.outDir,
+        ...[build.rolldownOptions.output ?? []].flat().flatMap(({ dir }) => dir ?? []),
+      ])
       context = createContext(resolved, config, report, outDirs)
       contexts.set(environment, context)
     }
@@ -66,10 +71,13 @@ export function squeezeFonts(options: FontOptions = {}): Plugin[] {
     configResolved(final) {
       config = final
       report = new Report(final.root, final.logger, resolved.report)
+      // Scripts can use the same plugin for several builds, and the text can change in between.
+      contexts.clear()
     },
-    buildStart() {
-      // In watch mode, the text of the site can change between two builds.
-      contexts.delete(this.environment.name)
+    // In watch mode, the text of the site can change between two builds. `buildStart` also runs for each
+    // output, and the second one would read the files of the first one, and give the stylesheet another name.
+    watchChange() {
+      contexts.clear()
     },
     transform: {
       filter: {
@@ -79,10 +87,12 @@ export function squeezeFonts(options: FontOptions = {}): Plugin[] {
         },
         code: /@font-face/i,
       },
-      async handler(code) {
+      async handler(code, file) {
         if (this.environment.config.consumer === 'server') return undefined
-        const { id } = await contextOf(this.environment.name)
-        const marked = markFonts(code, id, (reference) => this.getFileName(reference))
+        const context = await contextOf(this.environment.name)
+        const icons = await context.readIcons(code, file.replace(/\?.*$/s, ''))
+        const ids = icons ? [context.id, icons.id] : [context.id]
+        const marked = markFonts(code, ids, (reference) => this.getFileName(reference))
         return marked === code ? undefined : { code: marked, map: null }
       },
     },
@@ -210,6 +220,28 @@ export function squeezeFonts(options: FontOptions = {}): Plugin[] {
           families.map(({ name }) => name),
           [...characters].toSorted(),
         )
+      }
+      if (sheets.icons.length > 0) {
+        // A script with a stylesheet inside contains the classes of all icons.
+        const withoutStyles = chunks.filter(({ fileName }) => !scripts.includes(fileName))
+        const html = [...pages.values()].map((page) => takeStyles(page).text)
+        const words = wordsIn([...withoutStyles.map(({ code }) => code), ...html])
+        const rules = sheets.icons.some(({ removed }) => removed) ? all.flatMap(iconRules) : []
+        const own = new Set(sheets.icons.flatMap(({ set }) => set?.rules ?? []).flatMap(classNames))
+        const others = rules.filter((rule) => !classNames(rule).some((name) => own.has(name)))
+        // A family can have several fonts, such as filled icons and outlines.
+        for (const family of new Set(sheets.icons.map((font) => font.family))) {
+          const fonts = sheets.icons.filter((font) => font.family === family)
+          const names = new Set(fonts.flatMap((font) => namedInOutput(font, words, others)))
+          const removed = fonts.some((font) => font.removed)
+          if (names.size > 0) report.missingIcons(family, [...names].toSorted(), removed)
+        }
+      }
+      const keepIcons = [resolved, ...resolved.families.values()].flatMap((settings) => settings.keepIcons)
+      for (const name of new Set(keepIcons)) {
+        const pattern = iconPattern(name)
+        if (![...sheets.iconNames].some((one) => pattern.test(one)))
+          report.unknownIcon(name, [...sheets.iconNames])
       }
       const known = [...sheets.families].map(({ name }) => name)
       for (const [key, { name }] of resolved.families) {

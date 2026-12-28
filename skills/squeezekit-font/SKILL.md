@@ -1,6 +1,6 @@
 ---
 name: squeezekit-font
-description: Set up, configure and debug @squeezekit/vite-plugin-squeeze-fonts, a Vite plugin that makes web fonts smaller at build time (subsets with unicode-range, WOFF2, fallback fonts without layout shift). Use it when a project built with Vite or Vite+ has large or slow web fonts, text that jumps when a font arrives, missing letters after subsetting, or TTF, OTF and WOFF files, and when the code mentions @squeezekit/vite-plugin-squeeze-fonts or squeezeFonts.
+description: Set up, configure and debug @squeezekit/vite-plugin-squeeze-fonts, a Vite plugin that makes web fonts smaller at build time (subsets with unicode-range, WOFF2, fallback fonts without layout shift). Use it when a project built with Vite or Vite+ has large or slow web fonts, text that jumps when a font arrives, missing letters or icons after subsetting, a large icon font such as Font Awesome or Material Symbols, or TTF, OTF and WOFF files, and when the code mentions @squeezekit/vite-plugin-squeeze-fonts or squeezeFonts.
 ---
 
 # SqueezeKit font plugin
@@ -37,6 +37,8 @@ Start without options. The defaults suit most projects.
 | A few more characters in the first file        | `keep: '₺€™'` or `keep: 'U+0400-04FF'`                           |
 | One file with everything, for text on a canvas | `characters: 'all'`                                              |
 | The smallest files, when all texts are known   | `characters: 'used'`                                             |
+| Only the icons that the project names          | `icons: 'used'`                                                  |
+| Icons with names from a database               | `keepIcons: ['fa-user', 'fa-arrow-*']`                           |
 | Only some weights of a variable font           | `axes: { wght: [400, 700] }`                                     |
 | Texts in a folder outside of the project       | `content: ['../translations']`                                   |
 | Other settings for one family                  | `families: { 'Inter': { characters: 'all' } }`                   |
@@ -45,6 +47,19 @@ Start without options. The defaults suit most projects.
 | Text in its own font sooner                    | `preload: true`, for HTML files that Vite builds                 |
 
 Read [references/options.md](references/options.md) for every option, its type and default, and the environment variables. Do not guess option names: a wrong one stops the build. [references/how-it-works.md](references/how-it-works.md) explains the limits.
+
+## Icon fonts
+
+Fonts whose icons have classes, such as Font Awesome, need no setting: the icons that the project names are in the first file, and all others load when a page shows one. Fonts that show an icon for a word, such as Material Symbols, stay whole, and the report says so.
+
+`icons: 'used'` makes both kinds small, but an icon that the plugin does not find is missing on the site. Before you set it:
+
+1. Look for names that do not stand in the code as a whole: icons from a database, a CMS or an API, and names that scripts put together, such as `'fa-' + name`.
+2. Look for packages in `node_modules` that show icons of this font themselves, such as component libraries.
+3. Add these names to `keepIcons`, or the folder of the package to `content`. Tell the user which ones you added, and why.
+4. Run the build and read its warnings. It names icons that the output still contains, but the font does not. Then look at the pages in a browser.
+
+[references/how-it-works.md](references/how-it-works.md#icon-fonts) explains how names are found.
 
 ## Preload links
 
@@ -59,6 +74,7 @@ If the project has a `capacitor.config` file, the build goes into an app, and ev
 ## Common mistakes
 
 - Setting `characters: 'used'` on a site that shows content from a database, a CMS or users. Missing letters then appear in another font.
+- Setting `icons: 'used'` when users or a CMS choose the icons. Those are then missing.
 - Drawing text on a canvas before the font is there. Call `await document.fonts.load('24px "Name"', text)` first, or use `characters: 'all'`.
 - Looking for smaller fonts in `vite dev`. They are only created in a build.
 - Ignoring the license of a font. Some do not allow changed files. Tell the user, and use `exclude` for these.

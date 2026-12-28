@@ -1,5 +1,7 @@
 import { Messages, count, formatBytes, suggest, type ReportLevel } from '@squeezekit/core'
 import type { Logger } from 'vite'
+import type { IconCount } from './context.ts'
+import { isPrivate } from './icons.ts'
 import { NAME } from './options.ts'
 
 interface Entry {
@@ -10,6 +12,9 @@ interface Entry {
 
 const listOf = (names: string[]): string =>
   names.slice(0, 3).join(', ') + (names.length > 3 ? ` and ${names.length - 3} more` : '')
+
+const iconCount = ({ kept, total }: IconCount): string =>
+  `${kept.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} icons`
 
 function alsoCopied(files: Map<string, number>): string {
   const total = [...files.values()].reduce((sum, bytes) => sum + bytes, 0)
@@ -24,6 +29,8 @@ function alsoCopied(files: Map<string, number>): string {
 export class Report extends Messages {
   readonly #fonts = new Map<string, Entry>()
   readonly #notes = new Map<string, string>()
+  /** The icons in the first file of each icon font. */
+  readonly #icons = new Map<string, IconCount & { before: number; first: number }>()
   readonly #copied = new Map<string, number>()
   /** The fonts that pages load early, by page. */
   readonly #preloads = new Map<string, string[]>()
@@ -43,6 +50,30 @@ export class Report extends Messages {
   /** `first` is what every visitor loads, and `rest` only comes with rare characters. */
   optimized(file: string, entry: Entry): void {
     this.#fonts.set(this.relative(file), entry)
+  }
+
+  /** One file can have several rules, and some only use a part of it. The largest part counts. */
+  icons(file: string, icons: IconCount, before: number, first: number): void {
+    for (const start of icons.removed ? icons.open : []) {
+      this.note(
+        `open ${start}`,
+        `Your files put names of icons together, such as "${start}…". The build keeps those whose other half ` +
+          'it finds, and all in "keepIcons".',
+      )
+    }
+    const name = this.relative(file)
+    const known = this.#icons.get(name)
+    if (!known || known.kept < icons.kept) this.#icons.set(name, { ...icons, before, first })
+  }
+
+  /** A font whose icons browsers can only load together. Small ones are not worth a line. */
+  canRemoveIcons(file: string, icons: number, bytes: number): void {
+    if (bytes < 50_000) return
+    this.note(
+      `icons ${file}`,
+      `${this.relative(file)} has ${icons.toLocaleString('en-US')} icons, and pages load all of them ` +
+        `(${formatBytes(bytes)}). With icons: 'used', only those stay whose names are in your files.`,
+    )
   }
 
   /** Something that the author can improve. */
@@ -78,7 +109,11 @@ export class Report extends Messages {
 
   /** Characters that `characters: 'used'` removed, although the output contains them. */
   removed(families: string[], characters: string[]): void {
-    const shown = characters.slice(0, 20).join(' ')
+    const nameOf = (character: string): string => {
+      const code = character.codePointAt(0)!
+      return isPrivate(code) ? `U+${code.toString(16).toUpperCase()}` : character
+    }
+    const shown = characters.slice(0, 20).map(nameOf).join(' ')
     const more = characters.length > 20 ? ` and ${characters.length - 20} more` : ''
     this.warn(
       `The output contains characters that are not in the fonts any more: ${shown}${more} (${listOf(families)}). ` +
@@ -86,10 +121,45 @@ export class Report extends Messages {
     )
   }
 
+  /** Icons that the finished site names, but that are not in the first file. */
+  missingIcons(family: string, names: string[], removed: boolean): void {
+    const icons = `${count(names.length, 'icon')} of "${family}" (${listOf(names)})`
+    if (removed) {
+      this.warn(
+        `The output names ${icons}, but the font does not have ${names.length === 1 ? 'it' : 'them'} any more. ` +
+          'Add the names to "keepIcons", or the folder of the package that uses them to "content".',
+      )
+    } else {
+      this.note(
+        `icons ${family}`,
+        `The output names ${icons} from outside of your files, so pages load the second file for ` +
+          `${names.length === 1 ? 'it' : 'them'}. "keepIcons" puts icons into the first one.`,
+      )
+    }
+  }
+
+  unknownIcon(name: string, known: string[]): void {
+    const hint = suggest(name, known)
+    this.warn(
+      `"keepIcons" has "${name}", but no font has an icon with this name.${hint.includes('Did you mean') ? hint : ''}`,
+    )
+  }
+
   unknownFamily(name: string, known: string[]): void {
     this.warn(
       `"families" has settings for "${name}", but no font has this name.${known.length > 0 ? suggest(name, known) : ''}`,
     )
+  }
+
+  /** Removed icons are always worth a line, so that nobody wonders where they are. */
+  #iconLines(): string[] {
+    return [...this.#icons]
+      .filter(([, { removed }]) => removed)
+      .toSorted(([a], [b]) => (a < b ? -1 : 1))
+      .map(([file, icons]) => {
+        const { before, first } = icons
+        return `  ${file}  ${formatBytes(before)} -> ${formatBytes(first)}, ${iconCount(icons)}`
+      })
   }
 
   #preloadLines(): string[] {
@@ -108,7 +178,10 @@ export class Report extends Messages {
   print(): void {
     const preloads = this.level === false ? [] : this.#preloadLines()
     if (this.level !== false && this.#copied.size > 0) this.warn(alsoCopied(this.#copied))
-    if (this.level !== false && this.#fonts.size + this.reasons.size + preloads.length > 0) {
+    if (
+      this.level !== false &&
+      this.#fonts.size + this.reasons.size + preloads.length + this.#notes.size > 0
+    ) {
       const entries = [...this.#fonts].toSorted(([a], [b]) => (a < b ? -1 : 1))
       const lines: string[] = []
       const sum = (key: keyof Entry): number => entries.reduce((total, [, entry]) => total + entry[key], 0)
@@ -118,23 +191,28 @@ export class Report extends Messages {
         const { created, cached } = this.counts
         lines.push(
           `${count(entries.length, 'font')}, ${formatBytes(before)} -> ${formatBytes(first)} (-${saved}%)` +
-            `${rest > 0 ? `, and ${formatBytes(rest)} that only load with rare characters` : ''}, ` +
+            `${rest > 0 ? `, and ${formatBytes(rest)} that only load with rare characters${this.#icons.size > 0 ? ' or icons' : ''}` : ''}, ` +
             `${created} created, ${cached} from cache`,
         )
       } else lines.push('no fonts optimized')
       if (this.level === 'verbose') {
         for (const [file, { before, first, rest }] of entries) {
-          const more = rest > 0 ? ` + ${formatBytes(rest)}` : ''
+          const icons = this.#icons.get(file)
+          const more = (rest > 0 ? ` + ${formatBytes(rest)}` : '') + (icons ? `, ${iconCount(icons)}` : '')
           lines.push(`  ${file}  ${formatBytes(before)} -> ${formatBytes(first)}${more}`)
+          if (icons?.names.length) lines.push(`    ${icons.names.join(', ')}`)
         }
         for (const [where, reason] of this.reasons) lines.push(`  skipped ${where}: ${reason}`)
       }
+      if (this.level === 'summary') lines.push(...this.#iconLines())
       for (const note of this.#notes.values()) lines.push(`  ${note}`)
       lines.push(...preloads)
-      if (entries.length + preloads.length > 0 || this.level === 'verbose') this.info(lines.join('\n'))
+      if (entries.length + preloads.length + this.#notes.size > 0 || this.level === 'verbose')
+        this.info(lines.join('\n'))
     }
     this.#fonts.clear()
     this.#notes.clear()
+    this.#icons.clear()
     this.#copied.clear()
     this.#preloads.clear()
     this.#without.clear()

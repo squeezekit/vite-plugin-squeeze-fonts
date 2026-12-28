@@ -1,7 +1,7 @@
 # How it works
 
-1. **Collect characters.** The plugin reads the text files in the Vite root: source code, translations, Markdown. It skips `node_modules`, tests and files that Git ignores. `&ccedil;` and `\u00e7` count as `ç`, and each letter counts as uppercase and lowercase. The letters of your languages, [`keep`](options.md#keep) and ASCII are added.
-2. **Mark fonts.** While Vite compiles CSS, each font URL in `@font-face` gets a mark. It contains a fingerprint of the characters and options, so that the CSS file gets a new name when they change.
+1. **Collect characters.** The plugin reads the text files in the Vite root: source code, translations, Markdown. It skips `node_modules`, tests and files that Git ignores. `&ccedil;` and `\u00e7` count as `ç`, and each letter counts as uppercase and lowercase. The letters of your languages, [`keep`](options.md#keep) and ASCII are added. For [icon fonts](#icon-fonts), it looks for the names of icons as well.
+2. **Mark fonts.** While Vite compiles CSS, each font URL in `@font-face` gets a mark. It contains a fingerprint of the characters, icons and options, so that the CSS file gets a new name when they change.
 3. **Divide fonts.** HarfBuzz creates the first file and the rest. Ligatures, kerning and other features stay. When the first file would not be at least 10% and 2 kB smaller, the font stays in one file.
 4. **Write WOFF2.** Finished files go to a cache, so the next build is fast.
 5. **Change the CSS.** Each `@font-face` becomes two, with a `unicode-range` that tells browsers when to load which file. Then come the fallback fonts, and their names are added to `font-family` and to variables such as `--font-sans`.
@@ -30,6 +30,49 @@ context.fillText(userName, 0, 24)
 **Original files.** They stay in the output, because a server or a script may still use them. Browsers do not load them. Only [`app`](options.md#app) removes them, unless a script, a stylesheet or an HTML file of the build still uses them.
 
 **Preload.** Links such as `<link rel="preload" as="font">` in HTML files point to the first file after a build. The plugin can also [add them](#preload-links).
+
+## Icon fonts
+
+An icon font has hundreds or thousands of icons, and most sites use a few of them. There are two kinds. The plugin finds out which one a font is.
+
+**Icons with classes**, such as Font Awesome, Bootstrap Icons or Remix Icon. Their CSS has a rule for each icon, such as `.fa-user::before { content: "\f007" }`. The plugin reads these rules and looks for the classes in your files. The icons that it finds are in the first file. Browsers load the second one only when a page shows another icon, so nothing is missing.
+
+**Icons with words**, such as Material Icons and Material Symbols. The page contains the word `home`, and the font shows an icon for it. All names consist of the same letters, so browsers cannot load a part of them. Without an option, such a font stays as it is.
+
+[`icons: 'used'`](options.md#icons) removes the icons that your files do not name, for both kinds. Measured with ten icons on a page:
+
+| Font                       | Before   | First file | With `icons: 'used'` |
+| -------------------------- | -------- | ---------- | -------------------- |
+| Font Awesome 7, solid      | 119.5 kB | 2.0 kB     | 2.0 kB               |
+| Bootstrap Icons            | 134.0 kB | 1.4 kB     | 1.4 kB               |
+| Material Design Icons      | 403.2 kB | 0.9 kB     | 0.9 kB               |
+| Material Icons             | 128.4 kB | 128.4 kB   | 1.1 kB               |
+| Material Symbols, variable | 4,033 kB | 4,033 kB   | 13.4 kB              |
+
+For fonts with classes, `'used'` only leaves out the second file. That is useful in a mobile app. On a website, the default is safer and just as fast.
+
+### How names are found
+
+- **A class** counts when it is anywhere in a file: HTML, components, scripts, Markdown, and programs of a server, such as Python or Ruby. Stylesheets do not count, because they name all icons. Only `composes`, `@extend` and icons in your own `content` count there.
+- **A word** counts when it stands alone, such as `<span>home</span>`, `icon: 'home'` or `md:home`. In a sentence, `home` is only a word.
+- **A name in two parts** counts too. With `` `fa-arrow-${direction}` ``, all icons that begin with `fa-arrow-` stay. Almost all icons begin with `fa-`, so with `` `fa-${name}` `` the other half has to stand alone somewhere, such as `'user'`.
+- **A character** counts as text or as a number, such as `&#xf007;` or `'\uf007'`.
+
+### Names that nobody can find
+
+Names can also come from a database, a CMS or a package in `node_modules`. By default, these icons load with the second file. With `icons: 'used'`, they are gone, and visitors see a gap or a word instead. So tell the plugin about them:
+
+- Write the names into [`keepIcons`](options.md#keepicons).
+- For packages with their own buttons and menus, add their folder to [`content`](options.md#content).
+
+After a build, the plugin looks for names in the finished scripts and HTML files. It warns when one of them is an icon that is gone. It cannot see names that a server sends later.
+
+### What else to know
+
+- **The CSS keeps its rules for all icons.** Only the font gets smaller.
+- **Material Symbols** has four axes. If all icons have the same weight and size, limit the [`axes`](options.md#axes) of this family as well. With 60 icons, `{ GRAD: 0, opsz: 24, wght: 400 }` made the font 11.5 kB instead of 70.7 kB.
+- **CSS modules** give classes other names. A font in a `.module.css` file keeps all icons.
+- **Icons with colors**, such as the two-tone icons of Material Icons, stay in one file.
 
 ## Preload links
 
