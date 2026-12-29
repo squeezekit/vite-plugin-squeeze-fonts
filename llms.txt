@@ -13,6 +13,7 @@ Important details:
 - Fonts in `public/` stay as they are. Fonts in web workers need the plugin in `worker.plugins` too.
 - Icon fonts with classes, such as Font Awesome, are divided too: the icons whose classes are in the files of the project come first, and no icon is lost. Fonts that show an icon for a word, such as Material Symbols, stay whole.
 - `icons: 'used'` removes the icons that the files of the project do not name, in both kinds of fonts. Names from a database or from packages in `node_modules` have to be in `keepIcons`, such as `['fa-user', 'fa-arrow-*']` or `['home']`.
+- Fonts with colors keep them, and are divided too. Fonts with emoji, such as Noto Color Emoji and Twemoji, become several files: the emoji in the files of the project come first, and browsers load the others in groups. For a page with all emoji, such as a picker, set `characters: 'all'` for that family.
 - Text on a canvas needs `document.fonts.load()` with the text, or `characters: 'all'`.
 - For mobile apps with Capacitor, use `app: true` or `SQUEEZEKIT_FONT_APP=1`. Each font is then one file with all characters, and originals that nothing uses are removed.
 - `preload: true` adds `<link rel="preload">` to the HTML files of a build, for at most two fonts that the first text of a page needs. It does nothing for HTML that a framework writes, such as SvelteKit.
@@ -23,7 +24,7 @@ Important details:
 ## Documentation
 
 - [Options](docs/options.md): every option with type, default and example, and the environment variables
-- [How it works](docs/how-it-works.md): the build steps, what to know about browsers and limits, icon fonts, preload links, and mobile apps with Capacitor
+- [How it works](docs/how-it-works.md): the build steps, what to know about browsers and limits, icon fonts, emoji, preload links, and mobile apps with Capacitor
 
 ## Optional
 

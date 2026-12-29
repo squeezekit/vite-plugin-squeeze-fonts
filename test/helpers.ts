@@ -16,12 +16,12 @@ export const ASCII = textOf(Array.from({ length: 95 }, (_, i) => 32 + i))
 export const TURKISH = 'ğüşıöçĞÜŞİÖÇ₺'
 export const POLISH = 'ąćęłńóśźżĄĆĘŁŃÓŚŹŻ'
 
-const u16 = (...values: number[]): Buffer => {
+export const u16 = (...values: number[]): Buffer => {
   const buffer = Buffer.alloc(values.length * 2)
   for (const [i, value] of values.entries()) buffer.writeUInt16BE(value & 0xffff, i * 2)
   return buffer
 }
-const u32 = (...values: number[]): Buffer => {
+export const u32 = (...values: number[]): Buffer => {
   const buffer = Buffer.alloc(values.length * 4)
   for (const [i, value] of values.entries()) buffer.writeUInt32BE(value >>> 0, i * 4)
   return buffer
@@ -40,6 +40,16 @@ export interface TestFont {
   ligatures?: Record<string, string>
   /** Characters, and the one with their other drawing. Only a feature shows that one. */
   variants?: Record<string, string>
+  /** Characters that only have a glyph. Browsers cannot find it without a ligature, a variant or a color. */
+  hidden?: string
+  /** Characters whose drawing consists of the ones of others. */
+  composites?: Record<string, string>
+  /** Characters that the font knows with `U+FE0F`, although that one has no glyph. */
+  styled?: string
+  /** How many points each drawing has, so that glyphs can be as large as those of real fonts. */
+  points?: number
+  /** Leaves out all drawings but the one for missing characters, like fonts with pictures. */
+  withoutOutlines?: boolean
   /** Writes a wrong address into the table with the ligatures, or says that it has more of them. */
   broken?: 'address' | 'amount'
 }
@@ -62,10 +72,11 @@ function gsub(
     Buffer.concat([u16(type, 4 + content.length), content, u16(1, glyphs.length, ...glyphs)])
   const lookup = (type: number, subtable: Buffer): Buffer => withOffsets(u16(type, 0, 1), [subtable])
 
-  const byFirst = new Map<number, [word: string, char: string][]>()
-  for (const entry of Object.entries(ligatures)) {
-    const first = glyphOf(entry[0][0]!)
-    byFirst.set(first, [...(byFirst.get(first) ?? []), entry])
+  const byFirst = new Map<number, [word: string[], char: string][]>()
+  for (const [word, char] of Object.entries(ligatures)) {
+    const letters = Array.from(word)
+    const first = glyphOf(letters[0]!)
+    byFirst.set(first, [...(byFirst.get(first) ?? []), [letters, char]])
   }
   const firsts = [...byFirst.keys()].toSorted((a, b) => a - b)
   const sets = firsts.map((first) =>
@@ -75,7 +86,7 @@ function gsub(
       byFirst
         .get(first)!
         .toSorted(([a], [b]) => b.length - a.length)
-        .map(([word, char]) => u16(glyphOf(char), word.length, ...Array.from(word.slice(1), glyphOf))),
+        .map(([word, char]) => u16(glyphOf(char), word.length, ...word.slice(1).map(glyphOf))),
     ),
   )
   const covered = broken === 'amount' ? [...firsts, ...firsts.map((_, i) => firsts.at(-1)! + i + 1)] : firsts
@@ -111,17 +122,22 @@ function gsub(
   ])
 }
 
+/** The characters of a test font. The glyph of each one has the number of its place, and 0 is the missing one. */
+export const glyphsOf = (characters: string): number[] =>
+  [...new Set(codes(characters))].toSorted((a, b) => a - b)
+
 /** Draws a TrueType font. Its glyphs are random shapes, so that every character has a size in the file. */
 export function testFont(characters: string, options: TestFont = {}): Buffer {
   const { fsType = 0, license = 'Free to use', width = 500, table } = options
-  const list = [...new Set(codes(characters))].toSorted((a, b) => a - b)
+  const { hidden = '', composites = {}, points: amount = 24, withoutOutlines } = options
+  const list = glyphsOf(characters + hidden)
   let seed = 1
   const random = (limit: number): number => {
     seed = (seed * 48271) % 2147483647
     return seed % limit
   }
   const glyph = (): Buffer => {
-    const points = Array.from({ length: 24 }, () => [random(480), random(700)] as const)
+    const points = Array.from({ length: amount }, () => [random(480), random(700)] as const)
     const delta = (axis: 0 | 1): number[] =>
       points.map((point, i) => point[axis] - (i > 0 ? points[i - 1]![axis] : 0))
     return padded(
@@ -133,21 +149,38 @@ export function testFont(characters: string, options: TestFont = {}): Buffer {
       ]),
     )
   }
-  const glyphs = Array.from({ length: list.length + 1 }, glyph)
+  const glyphs = Array.from({ length: list.length + 1 }, (_, i) => {
+    if (withoutOutlines && i > 0) return Buffer.alloc(0)
+    const parts = Array.from(composites[textOf(i > 0 ? [list[i - 1]!] : [])] ?? '')
+    if (parts.length === 0) return glyph()
+    // Each part is moved a bit further. The flags say that more follow, and that the numbers are words.
+    const records = parts.map((part, n) =>
+      u16(n < parts.length - 1 ? 0x23 : 0x3, list.indexOf(codes(part)[0]!) + 1, n * 10, 0),
+    )
+    return padded(Buffer.concat([u16(-1, 0, 0, 480, 700), ...records]))
+  })
   const offsets = [0]
   for (const data of glyphs) offsets.push(offsets.at(-1)! + data.length)
 
-  const others = Object.values(options.variants ?? {}).flatMap(codes)
+  const others = codes(Object.values(options.variants ?? {}).join('') + hidden)
   const groups = list.flatMap((character, i) =>
     others.includes(character) ? [] : [u32(character, character, i + 1)],
   )
-  const cmap = Buffer.concat([
-    u16(0, 1, 3, 10),
-    u32(12),
-    u16(12, 0),
-    u32(16 + groups.length * 12, 0, groups.length),
-    ...groups,
+  const styled = glyphsOf(options.styled ?? '')
+  const main = Buffer.concat([u16(12, 0), u32(16 + groups.length * 12, 0, groups.length), ...groups])
+  const styles = Buffer.concat([
+    u16(14),
+    u32(25 + styled.length * 4, 1),
+    // The selector, where the list for it is, and that there are no other drawings.
+    Buffer.from([0, 0xfe, 0x0f]),
+    u32(21, 0, styled.length),
+    // Each one is a row without neighbors.
+    ...styled.map((character) => u32(character * 256)),
   ])
+  const cmap =
+    styled.length > 0
+      ? Buffer.concat([u16(0, 2, 0, 5), u32(20 + main.length), u16(3, 10), u32(20), main, styles])
+      : Buffer.concat([u16(0, 1, 3, 10), u32(12), main])
   const names = [
     [0, 'Copyright 2026 Test'],
     [1, 'Test'],
@@ -189,7 +222,7 @@ export function testFont(characters: string, options: TestFont = {}): Buffer {
     hhea: u16(1, 0, 900, -200, 0, width, 0, 0, 480, 1, 0, 0, 0, 0, 0, 0, 0, glyphs.length),
     hmtx: u16(...glyphs.flatMap(() => [width, 0])),
     loca: u32(...offsets),
-    maxp: Buffer.concat([u32(0x10000), u16(glyphs.length, 24, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0)]),
+    maxp: Buffer.concat([u32(0x10000), u16(glyphs.length, amount, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0)]),
     name: nameTable,
     post: Buffer.concat([u32(0x30000), Buffer.alloc(28)]),
     ...(table ? { [table]: Buffer.alloc(16) } : {}),

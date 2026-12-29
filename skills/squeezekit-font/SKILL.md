@@ -1,6 +1,6 @@
 ---
 name: squeezekit-font
-description: Set up, configure and debug @squeezekit/vite-plugin-squeeze-fonts, a Vite plugin that makes web fonts smaller at build time (subsets with unicode-range, WOFF2, fallback fonts without layout shift). Use it when a project built with Vite or Vite+ has large or slow web fonts, text that jumps when a font arrives, missing letters or icons after subsetting, a large icon font such as Font Awesome or Material Symbols, or TTF, OTF and WOFF files, also in games that load them with a script, and when the code mentions @squeezekit/vite-plugin-squeeze-fonts or squeezeFonts.
+description: Set up, configure and debug @squeezekit/vite-plugin-squeeze-fonts, a Vite plugin that makes web fonts smaller at build time (subsets with unicode-range, WOFF2, fallback fonts without layout shift). Use it when a project built with Vite or Vite+ has large or slow web fonts, text that jumps when a font arrives, missing letters or icons after subsetting, a large icon font such as Font Awesome or Material Symbols, a font with emoji such as Noto Color Emoji or Twemoji, or TTF, OTF and WOFF files, also in games that load them with a script, and when the code mentions @squeezekit/vite-plugin-squeeze-fonts or squeezeFonts.
 ---
 
 # SqueezeKit font plugin
@@ -39,6 +39,7 @@ Start without options. The defaults suit most projects.
 | The smallest files, when all texts are known   | `characters: 'used'`                                             |
 | Only the icons that the project names          | `icons: 'used'`                                                  |
 | Icons with names from a database               | `keepIcons: ['fa-user', 'fa-arrow-*']`                           |
+| A page with all emoji, such as a picker        | `families: { 'Noto Color Emoji': { characters: 'all' } }`        |
 | Only some weights of a variable font           | `axes: { wght: [400, 700] }`                                     |
 | Texts in a folder outside of the project       | `content: ['../translations']`                                   |
 | Other settings for one family                  | `families: { 'Inter': { characters: 'all' } }`                   |
@@ -61,6 +62,12 @@ Fonts whose icons have classes, such as Font Awesome, need no setting: the icons
 4. Run the build and read its warnings. It names icons that the output still contains, but the font does not. Then look at the pages in a browser.
 
 [references/how-it-works.md](references/how-it-works.md#icon-fonts) explains how names are found.
+
+## Emoji
+
+Fonts with emoji need no setting. The emoji in the files of the project are in the first file, and browsers load the others in groups when a page shows one. Digits and normal text do not load them.
+
+A page that shows all emoji at once, such as a picker, loads all files. Use `characters: 'all'` for that family. [references/how-it-works.md](references/how-it-works.md#emoji-and-fonts-with-colors) has sizes and limits.
 
 ## Fonts in scripts and games
 
@@ -87,13 +94,14 @@ If the project has a `capacitor.config` file, the build goes into an app, and ev
 ## Common mistakes
 
 - Setting `characters: 'used'` on a site that shows content from a database, a CMS or users. Missing letters then appear in another font.
+- Setting `characters: 'used'` for a font with emoji when people can write messages. All other emoji are then missing.
 - Setting `icons: 'used'` when users or a CMS choose the icons. Those are then missing.
 - Drawing text on a canvas before the font is there. Call `await document.fonts.load('24px "Name"', text)` first, or use `characters: 'all'`.
 - Looking for smaller fonts in `vite dev`. They are only created in a build.
 - Ignoring the license of a font. Some do not allow changed files. Tell the user, and use `exclude` for these.
-- Writing preload links for the files with `-rest` in their name. They only contain rare characters.
-- Counting the size of all files together. The second file is only loaded when one of its characters shows up.
+- Writing preload links for the files with `-rest` in their name. They only contain rare characters, icons or emoji.
+- Counting the size of all files together. The other files are only loaded when one of their characters shows up.
 
 ## Check the result
 
-After a build, the CSS has two `@font-face` rules with `unicode-range` for each font, or one with `app: true`. In a browser, the network list should only show the first file on a normal page.
+After a build, the CSS has two `@font-face` rules with `unicode-range` for each font, more for a font with emoji, or one with `app: true`. In a browser, the network list should only show the first file on a normal page.

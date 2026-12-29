@@ -10,6 +10,9 @@ This project follows [Semantic Versioning](https://semver.org).
 - Divides icon fonts whose icons have classes, such as Font Awesome. The icons that your files name are in the first file, and browsers load the others only when a page shows one. Before, every page loaded all of them
 - Adds [`icons`](docs/options.md#icons) and [`keepIcons`](docs/options.md#keepicons). `icons: 'used'` keeps only the icons that your files name, also in fonts that show an icon for a word, such as Material Symbols
 - Keeps the icons of a font with `characters: 'used'`. Before, icons from a package were removed, although the site showed them
+- **Changed:** Divides [emoji and other fonts with colors](docs/how-it-works.md#emoji-and-fonts-with-colors), so that a page does not load all emoji to show one. `characters: 'used'` and `icons: 'used'` work for them too. Before, they stayed in one file
+- Keeps emoji together that consist of several characters, such as `👩‍💻`, also in fonts without colors, such as Noto Emoji. Before, some of them fell apart
+- Keeps the colors of a font with [`axes`](docs/options.md#axes). Before, they were gone
 - Can change fonts with a broken table of ligatures, such as Lucide. Before, they stopped the build
 - No longer spends 40 seconds on Material Symbols to find out that it cannot be divided
 - Reads the project only once when a build has several outputs, and skips their folders. Before, a page could name a stylesheet that did not exist

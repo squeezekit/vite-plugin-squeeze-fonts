@@ -7,7 +7,9 @@ import { iconPattern, iconRules, isShown, readIcons } from '../src/icons.ts'
 import squeezeFonts, { type FontOptions } from '../src/index.ts'
 import { ligaturesOf, lostNames, namedShare } from '../src/ligatures.ts'
 import { inRanges } from '../src/ranges.ts'
+import { readTables, writeTables } from '../src/tables.ts'
 import { readWords } from '../src/words.ts'
+import { colorFont, painted } from './colors.ts'
 import {
   ASCII,
   builtFaces,
@@ -480,10 +482,12 @@ const WORDS = ['home', 'star', 'star_half', 'menu', 'settings', 'arrow_drop_down
 const LETTERS = textOf([...new Set(codes(WORDS.join('')))].toSorted((a, b) => a - b))
 const wordChar = (word: string): string => String.fromCodePoint(0xe000 + WORDS.indexOf(word))
 const FILLED = '\uf000'
-const NAMED_FONT = testFont(`${LETTERS}${WORDS.map(wordChar).join('')}${FILLED}`, {
+const NAMED_CHARACTERS = `${LETTERS}${WORDS.map(wordChar).join('')}${FILLED}`
+const NAMED = {
   ligatures: Object.fromEntries(WORDS.map((word) => [word, wordChar(word)])),
   variants: { [wordChar('home')]: FILLED },
-})
+}
+const NAMED_FONT = testFont(NAMED_CHARACTERS, NAMED)
 const named = (body: string, more: Files = {}): Files => ({
   'index.html': page(body),
   'app.css': `${face('Symbols', './symbols.ttf')}.symbols { font-family: Symbols }`,
@@ -594,12 +598,47 @@ describe('icon fonts with words', () => {
   })
 })
 
+describe('icons with two colors', () => {
+  const font = colorFont(ICONS, { kind: 'COLR 0', shared: '\uf8ff' })
+  const files = site(icon('user', 'home'), { 'vendor/icons.ttf': font })
+
+  it('are divided like all others', async () => {
+    const faces = await facesOf(await (await fixture(files)).build())
+    expect(faces.map(namesIn).map(({ length }) => length)).toEqual([NAMES.length - 2, 2])
+    const old = painted(font)
+    for (const { font, shown } of faces) {
+      const now = painted(font.data)
+      for (const char of shown) expect(now(char)).toBe(old(char))
+    }
+  })
+
+  it("lose what nobody uses with icons: 'used', but not what keepIcons names", async () => {
+    const { build } = await fixture(files, { icons: 'used', keepIcons: ['ic-star*'] })
+    const faces = await facesOf(await build())
+    expect(faces.map(namesIn)).toEqual([['user', 'home', 'star', 'star-fill']])
+    expect(painted(faces[0]!.font.data)(charOf('star'))).toBe(painted(font)(charOf('star')))
+  })
+
+  it('also when words name them', async () => {
+    const words = colorFont(NAMED_CHARACTERS, { kind: 'COLR 0', shared: '\uf8ff', ...NAMED })
+    const { build } = await fixture(named(symbol('home', 'menu'), { 'symbols.ttf': words }), {
+      icons: 'used',
+    })
+    const [only, ...others] = await facesOf(await build())
+    expect(others).toEqual([])
+    expect(only!.bytes).toBeLessThan(words.length / 3)
+    for (const name of ['home', 'menu']) expect(painted(only!.font.data)(name)).toBe(painted(words)(name))
+  })
+})
+
 describe('fonts that are not understood', () => {
-  it('keeps fonts with colors, and says why', async () => {
-    const files = site(icon('user'), { 'vendor/icons.ttf': testFont(ICONS, { table: 'COLR' }) })
+  it('keeps a font whose colors are not known, and says why', async () => {
+    const font = testFont(ICONS)
+    const tables = readTables(font).set('COLR', Buffer.from([0, 9]))
+    const files = site(icon('user'), { 'vendor/icons.ttf': Buffer.from(writeTables(tables, font)) })
     const { build, messages } = await fixture(files, { icons: 'used' })
     expect((await facesOf(await build())).map(({ shown }) => shown)).toEqual([ICONS])
-    expect(messages.join('\n')).toContain('fonts with colors stay in one piece')
+    expect(messages.join('\n')).toContain('it has a COLR table of version 9')
   })
 
   it('makes a font smaller although its table of ligatures is broken', async () => {

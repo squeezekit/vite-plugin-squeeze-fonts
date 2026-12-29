@@ -10,15 +10,23 @@ import {
   updateMetadata,
 } from '@squeezekit/core'
 import type { Plugin, ResolvedConfig } from 'vite'
-import { createContext, type Context } from './context.ts'
+import { COLOR_ID, createContext, type Context } from './context.ts'
 import { replacePreloads, replaceStyles, stylesIn } from './html.ts'
 import { classNames, iconPattern, iconRules, namedInOutput } from './icons.ts'
+import { FONT_FILE, fontFilesOf } from './imports.ts'
 import { NAME, resolveOptions, type FontOptions } from './options.ts'
 import { addPreloads, finishedBuild, isInside } from './preload.ts'
 import { Report } from './report.ts'
 import { scriptFonts } from './scripts.ts'
-import { ANY_FONT_FILE, FONT_FILE, Stylesheets, markFonts, type Output } from './stylesheets.ts'
+import { ANY_FONT_FILE, Stylesheets, markFonts, type Output } from './stylesheets.ts'
 import { takeStyles, wordsIn } from './words.ts'
+
+/** Finds fonts with emoji or several kinds of colors by their rule, also when `@import` loads it. */
+const NAMES_COLORS = /moji|\btech\(\s*color-/i
+const STYLESHEETS = {
+  include: /\.(?:css|scss|sass|less|styl|stylus|pcss|postcss|sss)(?:$|\?)|[?&]inline-css\b/,
+  exclude: /[?&](?:inline|raw|url)(?:$|[&=])/,
+}
 
 export type { AxisLimit, CharacterMode, FamilyOptions, FontOptions, IconMode, LocalFont } from './options.ts'
 
@@ -77,6 +85,30 @@ export function squeezeFonts(options: FontOptions = {}): Plugin[] {
       )
     : undefined
 
+  /** Stylesheets that name a font with colors or emoji. */
+  const colored = new Set<string>()
+  // After Vite has read a stylesheet, nobody can say which file a URL belongs to until the bundle is ready.
+  const colors: Plugin = {
+    name: `${NAME}:colors`,
+    apply: 'build',
+    enforce: 'pre',
+    transform: {
+      filter: { id: STYLESHEETS, code: /@font-face|@import/i },
+      async handler(code, id) {
+        if (this.environment.config.consumer === 'server') return
+        const resolveId = async (url: string, from: string): Promise<string | undefined> =>
+          (await this.resolve(url, from))?.id
+        // When something is wrong with the stylesheet, Vite says it better.
+        const files = await fontFilesOf(code, id.replace(/\?.*$/s, ''), config, resolveId).catch(() => [])
+        const hasColors =
+          files.length > 0 && (await (await contextOf(this.environment.name)).hasColors(files))
+        // Several environments can be built at once, so the answer must not be missing in between.
+        if (hasColors) colored.add(id)
+        else colored.delete(id)
+      },
+    },
+  }
+
   const css: Plugin = {
     name: `${NAME}:css`,
     apply: 'build',
@@ -92,18 +124,13 @@ export function squeezeFonts(options: FontOptions = {}): Plugin[] {
       contexts.clear()
     },
     transform: {
-      filter: {
-        id: {
-          include: /\.(?:css|scss|sass|less|styl|stylus|pcss|postcss|sss)(?:$|\?)|[?&]inline-css\b/,
-          exclude: /[?&](?:inline|raw|url)(?:$|[&=])/,
-        },
-        code: /@font-face/i,
-      },
+      filter: { id: STYLESHEETS, code: /@font-face/i },
       async handler(code, file) {
         if (this.environment.config.consumer === 'server') return undefined
         const context = await contextOf(this.environment.name)
         const icons = await context.readIcons(code, file.replace(/\?.*$/s, ''))
-        const ids = icons ? [context.id, icons.id] : [context.id]
+        const hasColors = colored.has(file) || NAMES_COLORS.test(code)
+        const ids = [context.id, ...(icons ? [icons.id] : []), ...(hasColors ? [COLOR_ID] : [])]
         const marked = markFonts(code, ids, (reference) => this.getFileName(reference))
         return marked === code ? undefined : { code: marked, map: null }
       },
@@ -270,7 +297,7 @@ export function squeezeFonts(options: FontOptions = {}): Plugin[] {
     },
   }
 
-  return [...(scripts ? [scripts.plugin] : []), css, output]
+  return [...(scripts ? [scripts.plugin] : []), colors, css, output]
 }
 
 export default squeezeFonts

@@ -1,10 +1,14 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
+import { Worker } from 'node:worker_threads'
 import { inflateSync } from 'node:zlib'
 import * as harfbuzz from 'harfbuzzjs'
 import { compress, decompress } from 'woff2-encoder'
+import { hasColors, hasVariableColors, openColors, type Colors } from './colors.ts'
 import { isReadable } from './ligatures.ts'
 import type { AxisLimit } from './options.ts'
+import { readTables, viewOf, writeTables, type Tables } from './tables.ts'
 
 const require = createRequire(import.meta.url)
 
@@ -26,8 +30,10 @@ export interface Font {
   axes: Record<string, { min: number; default: number; max: number }>
   /** Why the font must stay as it is. */
   locked: string | undefined
-  /** True for emoji and other fonts with colors. Their glyphs depend on each other. */
+  /** True for emoji and other fonts with colors. */
   colored: boolean
+  /** True when the colors change with the axes. Nothing here can write them for other axes. */
+  hasVariableColors: boolean
 }
 
 /** WOFF is TrueType with tables that are compressed one by one. */
@@ -96,20 +102,44 @@ export async function openFont(input: Buffer): Promise<Font> {
   const face = faceOf(data)
   const characters = Array.from(face.collectUnicodes()).toSorted((a, b) => a - b)
   if (characters.length === 0) throw new Error('it has no characters')
-  const colored = ['COLR', 'CBDT', 'sbix', 'SVG '].some(
-    (table) => (face.referenceTable(table)?.length ?? 0) > 0,
-  )
   const axes = Object.fromEntries(
     Object.entries(face.getAxisInfos()).map(([tag, info]) => [
       tag,
       { min: info.min, default: info.default, max: info.max },
     ]),
   )
-  return { data, characters, axes, locked: lockedBy(face), colored }
+  const tables = readTables(data)
+  return {
+    data,
+    characters,
+    axes,
+    locked: lockedBy(face),
+    colored: hasColors(tables),
+    hasVariableColors: hasVariableColors(tables),
+  }
 }
 
+/** Fonts with colors can have many megabytes, and the encoder needs seconds for each one. */
+const LARGE = 500_000
+
+const WORKER = `
+const { parentPort, workerData } = require('node:worker_threads')
+import(workerData.encoder)
+  .then(({ compress }) => compress(workerData.data))
+  .then((data) => parentPort.postMessage(data))`
+
 /** Gives the same bytes for the same font. Other encoders do not, and then file names would change. */
-export const toWoff2 = (data: Uint8Array): Promise<Uint8Array> => compress(data)
+export function toWoff2(data: Uint8Array): Promise<Uint8Array> {
+  if (data.length < LARGE) return compress(data)
+  // The encoder stops everything else while it works, so large fonts have a thread of their own.
+  return new Promise((resolve, reject) => {
+    const encoder = pathToFileURL(require.resolve('woff2-encoder')).href
+    const worker = new Worker(WORKER, { eval: true, workerData: { encoder, data } })
+    worker.once('message', resolve)
+    worker.once('error', reject)
+    worker.once('exit', () => reject(new Error('the encoder stopped')))
+  })
+}
 
 interface SubsetExports {
   memory: WebAssembly.Memory
@@ -141,6 +171,8 @@ interface SubsetExports {
 }
 
 const SET = { droppedTable: 3, nameId: 4, layoutFeature: 6 }
+const SAME_NUMBERS = 0x2
+const OUTLINE_OF_MISSING = 0x40
 const NO_LAYOUT_CLOSURE = 0x200
 const WRITABLE = 2
 /** Copyright, license and the address of the license. The Open Font License wants them to stay. */
@@ -160,8 +192,9 @@ const tagOf = (name: string): number => Buffer.from(name.padEnd(4)).readUInt32BE
 
 const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, value))
 
-/** The limits that have an effect on a font. */
+/** The limits that have an effect on a font. Those of `axes` do not reach colors that change with an axis. */
 export function limitsFor(font: Font, limits: Record<string, AxisLimit>): [tag: string, limit: AxisLimit][] {
+  if (font.hasVariableColors) return []
   return Object.entries(limits).filter(([tag, limit]) => {
     const axis = font.axes[tag]
     if (!axis) return false
@@ -169,15 +202,13 @@ export function limitsFor(font: Font, limits: Record<string, AxisLimit>): [tag: 
   })
 }
 
-/**
- * Makes a font with fewer characters or smaller axes. `characters` can be left out to keep all of them.
- * With `glyphs`, only these stay besides the characters, and not every glyph that features can show.
- */
-export function subset(
-  font: Font,
+/** HarfBuzz itself. It leaves out all colors. */
+function shrink(
+  font: Pick<Font, 'data' | 'axes'>,
   characters: Iterable<number> | undefined,
-  limits: [tag: string, limit: AxisLimit][] = [],
-  glyphs?: Iterable<number>,
+  limits: [tag: string, limit: AxisLimit][],
+  glyphs: Iterable<number> | undefined,
+  flags = 0,
 ): Uint8Array {
   subsetter ??= new WebAssembly.Module(readFileSync(require.resolve('harfbuzzjs/dist/harfbuzz-subset.wasm')))
   // A new instance costs a millisecond. In exchange, nothing has to be freed, and no call can harm another.
@@ -195,8 +226,8 @@ export function subset(
     hb.hb_set_clear(unicodes)
     hb.hb_set_invert(unicodes)
   }
+  hb.hb_subset_input_set_flags(input, (glyphs ? NO_LAYOUT_CLOSURE : 0) | flags)
   if (glyphs) {
-    hb.hb_subset_input_set_flags(input, NO_LAYOUT_CLOSURE)
     const wanted = hb.hb_subset_input_glyph_set(input)
     for (const glyph of glyphs) hb.hb_set_add(wanted, glyph)
   }
@@ -230,6 +261,138 @@ export function subset(
   const blob = hb.hb_face_reference_blob(result)
   const start = hb.hb_blob_get_data(blob, 0)
   return new Uint8Array(hb.memory.buffer).slice(start, start + hb.hb_blob_get_length(blob))
+}
+
+const amountOf = (tables: Tables): number => viewOf(tables.get('maxp')!).getUint16(4)
+
+/** The colors of a font. Reading them takes a while when they are drawings, and each new file needs them. */
+function colorsOf(font: Font): Colors {
+  let colors = opened.get(font)
+  if (!colors) {
+    const tables = readTables(font.data)
+    colors = openColors(tables, amountOf(tables))
+    opened.set(font, colors)
+  }
+  return colors
+}
+
+const opened = new WeakMap<Font, Colors>()
+
+/**
+ * The glyphs that HarfBuzz would keep. It has no function for that, so this gives it a font in which every glyph
+ * is one unit wide. All that are still wide in the result are kept.
+ */
+function reachable(
+  tables: Tables,
+  font: Font,
+  characters: Iterable<number> | undefined,
+  glyphs: Iterable<number> | undefined,
+): Set<number> {
+  const amount = amountOf(tables)
+  const probe: Tables = new Map()
+  for (const name of ['cmap', 'fvar', 'GDEF', 'GSUB', 'head', 'hhea', 'maxp']) {
+    const table = tables.get(name)
+    if (table) probe.set(name, table.slice())
+  }
+  viewOf(probe.get('hhea')!).setUint16(34, amount)
+  const widths = new Uint8Array(amount * 4)
+  for (let glyph = 0; glyph < amount; glyph++) widths[glyph * 4 + 1] = 1
+  probe.set('hmtx', widths)
+  const data = writeTables(probe, font.data)
+  const result = readTables(shrink({ data, axes: font.axes }, characters, [], glyphs, SAME_NUMBERS))
+  const view = viewOf(result.get('hmtx')!)
+  const wide = viewOf(result.get('hhea')!).getUint16(34)
+  const found = new Set<number>()
+  for (let glyph = 0; glyph < amountOf(result); glyph++) {
+    if (view.getUint16(Math.min(glyph, wide - 1) * 4) > 0) found.add(glyph)
+  }
+  return found
+}
+
+const COMPOSITE = { words: 0x1, scale: 0x8, more: 0x20, twoScales: 0x40, matrix: 0x80 }
+
+/** Adds the glyphs that TrueType outlines are made of, such as the accent of `é`. */
+function addComponents(tables: Tables, glyphs: Set<number>): void {
+  const [glyf, loca, head] = ['glyf', 'loca', 'head'].map((name) => tables.get(name))
+  if (!glyf || !loca || !head) return
+  const isLong = viewOf(head).getUint16(50) === 1
+  const places = viewOf(loca)
+  const placeOf = (glyph: number): number =>
+    isLong ? places.getUint32(glyph * 4) : places.getUint16(glyph * 2) * 2
+  const view = viewOf(glyf)
+  for (const glyph of glyphs) {
+    const start = placeOf(glyph)
+    if (placeOf(glyph + 1) <= start || view.getInt16(start) >= 0) continue
+    for (let at = start + 10, flags = COMPOSITE.more; flags & COMPOSITE.more;) {
+      flags = view.getUint16(at)
+      glyphs.add(view.getUint16(at + 2))
+      at += flags & COMPOSITE.words ? 8 : 6
+      if (flags & COMPOSITE.scale) at += 2
+      else if (flags & COMPOSITE.twoScales) at += 4
+      else if (flags & COMPOSITE.matrix) at += 8
+    }
+  }
+}
+
+export interface Subset {
+  data: Uint8Array
+  /** The new numbers of the glyphs. HarfBuzz does not tell them, so only fonts with colors have them. */
+  numbers?: ReadonlyMap<number, number>
+}
+
+function subsetColors(
+  font: Font,
+  characters: Iterable<number> | undefined,
+  limits: [tag: string, limit: AxisLimit][],
+  glyphs: Iterable<number> | undefined,
+): Subset {
+  const tables = readTables(font.data)
+  const colors = colorsOf(font)
+  const all = reachable(tables, font, characters, glyphs).add(0)
+  for (let before = 0; before < all.size;) {
+    before = all.size
+    colors.complete(all)
+    addComponents(tables, all)
+  }
+  const kept = new Set([...all].toSorted((a, b) => a - b))
+  const numbers = new Map([...kept].map((glyph, i) => [glyph, i]))
+  // Fonts with pictures often have a single outline, the one for missing characters. Chrome, Edge and Firefox
+  // refuse a font without any.
+  const data = shrink(font, characters, limits, kept, OUTLINE_OF_MISSING)
+  const result = readTables(data)
+  // HarfBuzz keeps all glyphs that it is asked for, in the same order. So equal amounts mean equal glyphs.
+  if (amountOf(result) !== kept.size) throw new Error('its colors use glyphs in an unknown way')
+  if ((result.get('glyf')?.length ?? 2) < 2) throw new Error('browsers would not accept the new file')
+  for (const [name, table] of colors.only({ glyphs: kept, numberOf: (glyph) => numbers.get(glyph)! })) {
+    result.set(name, table)
+  }
+  return { data: writeTables(result, data), numbers }
+}
+
+type Request = [
+  font: Font,
+  characters: Iterable<number> | undefined,
+  limits?: [tag: string, limit: AxisLimit][],
+  glyphs?: Iterable<number>,
+]
+
+/**
+ * Makes a font with fewer characters or smaller axes. `characters` can be left out to keep all of them.
+ * With `glyphs`, only these stay besides the characters, and not every glyph that features can show.
+ */
+export const subset = (...request: Request): Uint8Array => subsetWithNumbers(...request).data
+
+export const subsetWithNumbers = (...[font, characters, limits = [], glyphs]: Request): Subset =>
+  font.colored
+    ? subsetColors(font, characters, limits, glyphs)
+    : { data: shrink(font, characters, limits, glyphs) }
+
+/** Characters that have a drawing for a style, such as `❤` with `U+FE0F`, although the style has no glyph. */
+export function charactersWithStyle(font: Font, styles: readonly number[]): number[] {
+  const view = new harfbuzz.Font(faceOf(font.data))
+  return font.characters.filter((character) =>
+    styles.some((style) => view.variationGlyph(character, style) !== undefined),
+  )
 }
 
 /** Makes sure that a new font has the characters that `unicode-range` promises. */

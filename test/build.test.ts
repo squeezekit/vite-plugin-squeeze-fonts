@@ -1,9 +1,13 @@
+import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import squeezeImages from '@squeezekit/vite-plugin-squeeze-images'
 import tailwindcss from '@tailwindcss/vite'
+import type { Plugin } from 'vite'
 import { describe, expect, it } from 'vite-plus/test'
+import { COLOR_ID } from '../src/context.ts'
 import { toWoff2 } from '../src/font.ts'
 import { inRanges } from '../src/ranges.ts'
+import { colorFont, painted } from './colors.ts'
 import {
   ASCII,
   POLISH,
@@ -193,6 +197,110 @@ describe("characters: 'used'", () => {
   })
 })
 
+describe('fonts for text with colors', () => {
+  const colored = colorFont(`${ALL}\ue001`, { kind: 'COLR 1', shared: '\ue000' })
+  const files = (more: Files = {}): Files => site({ 'test.ttf': colored, ...more })
+
+  it('are divided like all others', async () => {
+    const { build, messages } = await fixture(files())
+    const faces = await facesOf(await build())
+    expect(faces).toHaveLength(2)
+    expect(sorted(faces.map(({ shown }) => shown).join(''))).toBe(sorted(`${ALL}\ue001`))
+    const old = painted(colored)
+    for (const { font, shown } of faces) {
+      const now = painted(font.data)
+      expect(font.colored).toBe(true)
+      for (const char of shown) expect(now(char)).toBe(old(char))
+    }
+    expect(messages.join()).toContain('that only load with rare characters,')
+  })
+
+  it("only keep what the site needs with characters: 'used'", async () => {
+    const { build } = await fixture(files(), { characters: 'used' })
+    const [only, ...others] = await facesOf(await build())
+    expect(others).toEqual([])
+    expect(only!.shown).not.toContain('ж')
+    expect(painted(only!.font.data)('ş')).toBe(painted(colored)('ş'))
+  })
+
+  it.each([
+    [
+      'a stylesheet',
+      { 'app.css': `@import './more/fonts.css';`, 'more/fonts.css': face('Test', '../test.ttf') },
+    ],
+    [
+      'a package',
+      {
+        'app.css': `@import url('test-font') layer(base);`,
+        'node_modules/test-font/package.json': '{ "name": "test-font", "exports": "./index.css" }',
+        'node_modules/test-font/index.css': face('Test', './files/test.ttf'),
+        'node_modules/test-font/files/test.ttf': colored,
+      },
+    ],
+    ['an address from the root', { 'app.css': face('Test', '/public.ttf'), 'public/public.ttf': colored }],
+    [
+      'a script',
+      {
+        'index.html': page('<script type="module" src="/main.js"></script>', 'tr'),
+        'main.js': "import './app.css'",
+        'app.css': face('Test', 'test.ttf?v=1'),
+      },
+    ],
+  ])('are found in %s', async (_, more) => {
+    const { build } = await fixture(files(more))
+    expect(await facesOf(await build())).toHaveLength(2)
+  })
+
+  it('are found with a whole path', async () => {
+    const { build, root } = await fixture(files())
+    await writeFile(path.join(root, 'app.css'), face('Test', path.join(root, 'test.ttf')))
+    expect(await facesOf(await build())).toHaveLength(2)
+  })
+
+  it('never stop a build while the plugin looks for them', async () => {
+    const { build } = await fixture(
+      files({ 'app.css': `@import '/broken.css';\n${files()['app.css']}`, 'broken.css': '' }),
+    )
+    const broken: Plugin = {
+      name: 'broken',
+      enforce: 'pre',
+      resolveId(id) {
+        if (id === '/broken.css') throw new Error('no such file')
+      },
+    }
+    expect(await facesOf(await build({ plugins: [broken] }))).toHaveLength(1)
+  })
+
+  it('stay in one file when another plugin adds them later', async () => {
+    const { build, messages } = await fixture(files({ 'app.css': 'h1 { font-family: Test }' }), {
+      report: 'verbose',
+    })
+    const add: Plugin = {
+      name: 'add-fonts',
+      enforce: 'pre',
+      transform: (code, id) => (id.endsWith('.css') ? face('Test', './test.ttf') + code : undefined),
+    }
+    expect(await facesOf(await build({ plugins: [add] }))).toHaveLength(1)
+    expect(messages.join('\n')).toContain('its colors were not found before Vite read the stylesheet')
+  })
+
+  it('give their stylesheet another name, because it has other files than before', async () => {
+    // Browsers keep a stylesheet with the same name, and would ask for fonts that are gone.
+    const marksWith = async (font: Buffer): Promise<string> => {
+      const found: string[] = []
+      const spy: Plugin = {
+        name: 'spy',
+        transform: (code, id) => void (id.endsWith('.css') && found.push(code)),
+      }
+      const { build } = await fixture(site({ 'test.ttf': font }))
+      await build({ plugins: [spy] })
+      return found.join()
+    }
+    expect(await marksWith(colored)).toContain(`_${COLOR_ID}`)
+    expect(await marksWith(testFont(ALL))).toMatch(/#sqk-[\da-f]+"/)
+  })
+})
+
 describe('fonts that have to stay', () => {
   it('does not change a font whose license forbids it', async () => {
     const { build, messages } = await fixture(site({ 'test.ttf': testFont(ALL, { fsType: 0x100 }) }), {
@@ -202,15 +310,6 @@ describe('fonts that have to stay', () => {
     expect(others).toEqual([])
     expect(only!.file).toMatch(/\.ttf$/)
     expect(messages.join('\n')).toContain('does not allow subsetting')
-  })
-
-  it('keeps the characters of fonts with colors together', async () => {
-    const { build } = await fixture(site({ 'test.ttf': testFont(ALL, { table: 'COLR' }) }), {
-      characters: 'used',
-    })
-    const [only, ...others] = await facesOf(await build())
-    expect(others).toEqual([])
-    expect(sorted(only!.shown)).toBe(sorted(ALL))
   })
 
   it('follows include and exclude', async () => {

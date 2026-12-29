@@ -20,7 +20,7 @@ Run `npm run check` and `npm test` before you say that something is done.
 
 | File                    | Task                                                                     |
 | ----------------------- | ------------------------------------------------------------------------ |
-| `src/index.ts`          | Entry. Returns three Vite plugins: scripts, CSS marking and output       |
+| `src/index.ts`          | Entry. Returns four Vite plugins: scripts, colors, CSS marking, output   |
 | `src/tools.ts`          | What the `squeezekit` command uses from this package                     |
 | `src/options.ts`        | Option types with their editor documentation, defaults and checks        |
 | `src/context.ts`        | What the steps share in one build, and the decision how to divide a font |
@@ -29,10 +29,14 @@ Run `npm run check` and `npm test` before you say that something is done.
 | `src/data/languages.ts` | Characters of 481 languages, created by a script. Do not edit it         |
 | `src/pieces.ts`         | Divides characters, and knows how browsers put letters together          |
 | `src/icons.ts`          | Divides icon fonts, and decides which icons the project uses             |
-| `src/ligatures.ts`      | Reads the names of icons from a font, such as `home`                     |
+| `src/emoji.ts`          | Divides fonts with emoji, so that each emoji is complete in one file     |
+| `src/ligatures.ts`      | Reads names of icons, such as `home`, and emoji of several characters    |
 | `src/words.ts`          | Finds everything in the project that could be the name of an icon        |
 | `src/ranges.ts`         | Reads and writes `unicode-range`                                         |
 | `src/font.ts`           | HarfBuzz, WOFF and WOFF2, and measuring                                  |
+| `src/colors.ts`         | Writes the tables with colors again, for the glyphs that are left        |
+| `src/tables.ts`         | Reads and writes the list of tables in a font                            |
+| `src/imports.ts`        | Finds the font files of a stylesheet, also behind `@import`              |
 | `src/syntax.ts`         | Reads `@font-face` rules                                                 |
 | `src/stylesheets.ts`    | Replaces fonts in finished CSS                                           |
 | `src/scripts.ts`        | Replaces fonts that scripts import                                       |
@@ -86,7 +90,17 @@ Run `npm run check` and `npm test` before you say that something is done.
 - Browsers take the height of a line from the first font whose range contains a space, even when the font has none. Without a space in the range of the first file, icons move by a few pixels.
 - HarfBuzz keeps every ligature that the letters of a font can write, and that is all of them. `glyphs` in `subset()` turns this off, so every glyph has to be in the list, also those that features show. `lostNames` checks the result.
 - Some icon fonts have more ligatures than their table can address, such as `lucide-static` 1.96. HarfBuzz and browsers ignore such a table, and `subset()` leaves it out.
-- Compare icons in a browser as pixels, before and after. Test one font with classes and one with words.
+- HarfBuzz in `harfbuzzjs` 1.6 removes all tables with colors when it makes a font smaller, without an error. `src/colors.ts` writes them again. When a new version keeps them, compare both before you remove that file.
+- `changedIn` compares the glyphs of every character and every emoji before and after. An error in one emoji of 3,700 is easy to miss, so compare all of them as pixels too, in Edge or Chrome and in Safari. Chrome shows `COLR` and `CBDT`, and Safari shows `COLR` version 0, `sbix` and `SVG`.
+- Glyphs get new numbers. With the old ones, a small file has long empty tables, and browsers refuse a WOFF2 file that gets more than 100 times larger. The numbers are also in `sbix` and in the names inside of SVG.
+- Fonts with pictures only have an outline for the missing glyph, and HarfBuzz removes it. Browsers then refuse the font because of an empty `glyf` table. `OUTLINE_OF_MISSING` keeps it.
+- `slice()` of a `Buffer` does not copy. TTF files are read into one, so writing into a part of it changes the font for all other files.
+- Safari takes the last rule that has the first character of an emoji, and its file has to know all others. Chrome takes the last rule that has all characters, and loads every file on the way that has one of them. So `src/emoji.ts` keeps families together, and puts files with shared characters last.
+- Many fonts with emoji have no glyph for `U+FE0F`, only a list of characters in `cmap` that it can follow. HarfBuzz keeps the list when `U+FE0F` is in the characters of the new file and one character of the list is there. Without it, Safari shows its own emoji. That is why nearly every file has a `#`, which is not in its range.
+- Without `U+FE0F`, Safari looks for `❤`, the joiner and `🔥` one by one. The first file has the joiner, so it needs the other two as well.
+- A stylesheet with fonts that have colors or emoji gets `COLOR_ID` as another mark. Raise `COLOR_VERSION` when only these fonts give other files. After Vite has read a stylesheet, a URL does not tell which file it was, so `src/imports.ts` looks for the fonts before that. Fonts with colors that it does not find stay in one file. Otherwise the same name would stand for another stylesheet.
+- WOFF2 needs up to 13 seconds for one file of a large font with emoji. `toWoff2` does this in threads. They use the same encoder, so the bytes are the same.
+- Compare icons in a browser as pixels, before and after. Test one font with classes, one with words and one with two colors.
 - Not everything that loads a font knows WOFF2. opentype.js, troika-three-text, the TTFLoader of three.js, jsPDF and p5.js do not. So `src/uses.ts` has to prove that a font goes to a browser. When a step is not clear, the font stays.
 - Before you add an engine to `LOADERS` in `src/uses.ts`, read in its code how it loads fonts, and which names of files it accepts.
 - Browsers ignore a wrong `format('truetype')` when the file is WOFF2, in CSS and in `new FontFace()`. Phaser always writes it. They refuse formats they do not know, such as `format('ttf')`, with every file.

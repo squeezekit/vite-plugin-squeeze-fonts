@@ -37,6 +37,8 @@ interface Loader {
 }
 
 const URL_OF_FONT = /\.(?:woff2?|ttf|otf)(?:$|[?#])/i
+/** The bundle of all SqueezeKit plugins draws a texture from the font then, and nothing loads the font itself. */
+const TEXTURE = /[?&]msdf(?:$|[=&#])/
 /** Stands for the font in a text, and the other one for everything else that is not known. */
 const FONT = '\u0000'
 const UNKNOWN = '\u0001'
@@ -357,7 +359,7 @@ export function fontUses(code: string, id: string): FontUse[] {
 
   const uses: FontUse[] = []
   const add = (url: string | undefined, goals: () => Goal[] | undefined): void => {
-    if (url === undefined || !URL_OF_FONT.test(url)) return
+    if (url === undefined || !URL_OF_FONT.test(url) || TEXTURE.test(url)) return
     const found = hasGlob ? undefined : goals()
     uses.push({ url, goals: found && found.length > 0 ? found : undefined })
   }

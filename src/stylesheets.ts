@@ -10,16 +10,16 @@ import {
   withoutMarkers,
   type Declaration,
 } from '@squeezekit/core'
-import type { Context, Plan, SourceFont } from './context.ts'
+import { COLOR_ID, type Context, type Piece, type Plan, type SourceFont } from './context.ts'
 import { addToLists, fallbackFace, readChoices, type Choice } from './fallback.ts'
 import { limitsFor, measure } from './font.ts'
+import { FONT_FILE } from './imports.ts'
 import { isPrivate, namesOf, type DividedFont, type IconSet } from './icons.ts'
 import { iconModeOf, type Settings } from './options.ts'
 import { looseAccents } from './pieces.ts'
 import { formatRanges, inRanges, parseRanges } from './ranges.ts'
 import { descriptor, familyName, fontFaces, splitItems, weightsOf, type FontFace } from './syntax.ts'
 
-export const FONT_FILE = /\.(?:woff2?|ttf|otf)$/i
 /** Also the formats that only very old browsers load. */
 export const ANY_FONT_FILE = /\.(?:woff2?|ttf|otf|eot|svg)$/i
 
@@ -55,11 +55,15 @@ interface FontFile {
 
 /** The file of a rule that browsers load. */
 interface Source extends FontFile {
+  /** Whether the name of the stylesheet tells that fonts with colors have other files. */
+  knowsColors: boolean
   /** What `src` says about it. */
   text: string
   /** What the stylesheet of the rule says about icons. */
   icons: IconSet | undefined
   local: string[]
+  /** Files with other kinds of colors, for browsers that do not know the first one. */
+  alternatives: (FontFile & { text: string })[]
 }
 
 interface Edit {
@@ -87,6 +91,9 @@ interface Sheet {
   /** Families that this stylesheet defines, by their name in lower case. */
   families: Set<string>
 }
+
+/** For example `tech(color-COLRv1)`. Browsers that do not know it take the next file. */
+const COLOR_TECH = /\btech\([^)]*\bcolor-[^)]*\)/i
 
 const SPACE = 0x20
 /** Arial and the others have no letters above this. */
@@ -157,7 +164,7 @@ export class Stylesheets {
       }
     }
     const names = new Map([...fallbacks.keys()].map((key) => [key, this.#families.get(key)!.name]))
-    return unmarkAll(addToLists(result, names), [this.#context.id, ...this.#context.icons.keys()])
+    return unmarkAll(addToLists(result, names), [this.#context.id, COLOR_ID, ...this.#context.icons.keys()])
   }
 
   #facesFor({ name, fonts, settings }: Family, local: Exclude<Choice, false>): string[] {
@@ -211,7 +218,12 @@ export class Stylesheets {
 
     const font = await this.#context.open(source.file)
     if (!font) return undefined
-    const settings = this.#context.settingsOf(family)
+    const alternatives = await this.#openAlternatives(font, source)
+    const wanted = this.#context.settingsOf(family)
+    // Browsers keep a stylesheet as long as its name is the same, and would ask for files that are gone.
+    const staysWhole =
+      font.colored && !source.knowsColors && (wanted.characters !== 'all' || iconModeOf(wanted) !== 'all')
+    const settings: Settings = staysWhole ? { ...wanted, characters: 'all', icons: 'all' } : wanted
     if (settings.keepIcons.length > 0)
       for (const name of namesOf(font, source.icons)) this.iconNames.add(name)
     const known = this.#families.get(key) ?? { name: family, settings, fonts: [], removed: new Set<number>() }
@@ -222,14 +234,17 @@ export class Stylesheets {
     const replaced = (files: FontFile[], by: string[]): void => {
       for (const { name, file } of files) output.replaced(name, file, by)
     }
-    const plan: Plan = font.locked
-      ? { first: undefined, rest: undefined, characters: font.characters.filter(allowed), removed: [] }
-      : await this.#context.plan(font, settings, allowed, source.icons)
+    const originals = [source, ...source.alternatives]
+    const plan: Plan =
+      font.locked || !alternatives
+        ? { first: undefined, others: [], characters: font.characters.filter(allowed), removed: [] }
+        : await this.#context.plan(font, settings, allowed, source.icons, alternatives)
     if (font.locked) skip(font.locked)
+    else if (!alternatives) skip('its files for different browsers do not have the same characters')
     if (plan.icons) {
       const { icons: set } = source
       const { names, removed } = plan.icons
-      const others = new Set(plan.rest?.characters ?? plan.removed)
+      const others = new Set(plan.others[0]?.characters ?? plan.removed)
       this.icons.push({ family, font, set, others, names, removed })
       report.icons(font.file, plan.icons, font.bytes, plan.first?.bytes ?? 0)
     }
@@ -239,7 +254,7 @@ export class Stylesheets {
     }
     if (plan.unused) {
       report.optimized(font.file, { before: font.bytes, first: 0, rest: 0 })
-      replaced([source, ...others], [])
+      replaced([...originals, ...others], [])
       return ''
     }
     known.fonts.push({
@@ -248,19 +263,23 @@ export class Stylesheets {
       italic: /italic|oblique/i.test(descriptor(face, 'font-style') ?? ''),
       characters: plan.characters,
     })
-    const { first, rest } = plan
-    if (plan.reason && iconModeOf(settings) === 'used') {
-      report.note(`stays ${font.file}`, `${report.relative(font.file)} stays as it is: ${plan.reason}`)
-    }
+    const { first } = plan
+    const problem = staysWhole
+      ? 'its colors were not found before Vite read the stylesheet, so it stays in one piece'
+      : plan.problem
+    const reason = problem ?? plan.reason
+    if (reason && iconModeOf(wanted) === 'used') {
+      report.note(`stays ${font.file}`, `${report.relative(font.file)} stays as it is: ${reason}`)
+    } else if (problem) skip(problem)
     if (plan.removable) report.canRemoveIcons(font.file, plan.removable, font.bytes)
     if (!first) {
-      if (font.locked || !font.woff2) return undefined
-      skip(plan.reason ?? 'a smaller file would not help')
+      if (font.locked || !alternatives || !(font.woff2 || problem)) return undefined
+      if (!problem) skip(plan.reason ?? 'a smaller file would not help')
       // With `tech()`, web views that cannot show the first file load another one.
       if (others.length === 0 || /\btech\(/i.test(source.text)) return undefined
       replaced(others, [source.name])
       return writeFace(face, src, {
-        file: source.text,
+        files: source.text,
         ranges: rangeText,
         weights: undefined,
         local: source.local,
@@ -268,17 +287,38 @@ export class Stylesheets {
     }
 
     const { bytes, file } = first
-    report.optimized(font.file, { before: font.bytes, first: bytes, rest: rest?.bytes ?? 0, file })
-    const main = await output.emit(nameOf(first.file), first.file)
-    const other = rest && (await output.emit(nameOf(rest.file), rest.file))
-    if (other) this.rest.add(other.name)
-    replaced([source, ...others], [main.name, ...(other ? [other.name] : [])])
+    const rest = plan.others.reduce((sum, piece) => sum + piece.bytes, 0)
+    report.optimized(font.file, { before: font.bytes, first: bytes, rest, file, isEmoji: plan.isEmoji })
+    const texts = [source.text, ...source.alternatives.map(({ text }) => text)]
+    /** Writes the files of a piece, and what `src` says about them. */
+    const emit = async (piece: Piece): Promise<{ names: string[]; files: string }> => {
+      const files = await Promise.all(
+        [piece, ...piece.alternatives].map((one) => output.emit(nameOf(one.file), one.file)),
+      )
+      return {
+        names: files.map(({ name }) => name),
+        files: [
+          ...new Set(
+            files.map(({ url }, i) => {
+              const [tech] = COLOR_TECH.exec(texts[i]!) ?? []
+              return `url(${url}) format("woff2")${tech ? ` ${tech}` : ''}`
+            }),
+          ),
+        ].join(','),
+      }
+    }
+    const main = await emit(first)
+    const more = await Promise.all(plan.others.map(emit))
+    for (const { names } of more) for (const name of names) this.rest.add(name)
+    replaced([...originals, ...others], [...main.names, ...more.flatMap(({ names }) => names)])
     const weights = limitedWeights(font, settings)
     const cut = first.characters.length < font.characters.filter(allowed).length
     // Browsers take the height of a line from the first font whose range has a space, even when the font has
     // none. Most icon fonts have none, and icons would move by a few pixels.
     const withSpace =
-      plan.icons && allowed(SPACE) ? [...new Set([SPACE, ...first.characters])] : first.characters
+      (plan.icons || plan.isEmoji) && allowed(SPACE)
+        ? [...new Set([SPACE, ...first.characters])]
+        : first.characters
     const own = new Set(first.characters)
     const all = new Set(font.characters)
     // Later rules win, so the ranges of `rest` can include characters of `first`.
@@ -299,18 +339,30 @@ export class Stylesheets {
         // Icon fonts have gaps everywhere, and nobody writes text with them. So short lists are better.
         plan.icons ? 40 : undefined,
       )
-    const rule = (url: string, ranges: string | undefined): string =>
-      writeFace(face, src, { file: `url(${url}) format("woff2")`, ranges, weights, local: source.local })
-    return (
-      (rest ? rule(other!.url, rangesOf(rest.characters, free)) : '') +
-      rule(main.url, cut ? rangesOf(withSpace, empty) : rangeText)
-    )
+    const rule = (files: string, ranges: string | undefined): string =>
+      writeFace(face, src, { files, ranges, weights, local: source.local })
+    return [
+      // Browsers load a file for each character in its range, so those of emoji only have their own.
+      ...more.map(({ files }, i) =>
+        rule(files, rangesOf(plan.others[i]!.characters, plan.isEmoji ? empty : free)),
+      ),
+      rule(main.files, cut ? rangesOf(withSpace, empty) : rangeText),
+    ].join('')
+  }
+
+  /** The fonts for browsers that do not know the colors of the first one. Returns nothing when they do not fit. */
+  async #openAlternatives(font: SourceFont, { alternatives }: Source): Promise<SourceFont[] | undefined> {
+    const fonts = await Promise.all(alternatives.map(({ file }) => this.#context.openAlternative(file)))
+    const characters = font.characters.join()
+    const fit = fonts.filter((one) => one && !one.locked && one.characters.join() === characters)
+    return fit.length === fonts.length ? (fit as SourceFont[]) : undefined
   }
 
   /** Finds the file that browsers would load, or says why it has to stay. */
   #sourceOf({ value }: Declaration, output: Output): Source | string {
     const { id } = this.#context
     const local: string[] = []
+    let found: Source | undefined
     for (const { text } of splitItems(value)) {
       if (/^\s*local\(/i.test(text)) local.push(text.trim())
       const [url] = urlsIn(text)
@@ -321,12 +373,20 @@ export class Stylesheets {
         continue
       }
       if (/^data:/i.test(clean)) return 'a part of the CSS file'
-      if (!isMarkedFor(url, id)) return 'browsers load another file first'
-      const found = findOutput(unmark(url, id), output.fileName, output.sourceOf)
-      const [, icons] = [...this.#context.icons].find(([one]) => isMarkedFor(url, one)) ?? []
-      return found ? { ...found, text: text.trim(), icons, local } : 'file not found'
+      if (!isMarkedFor(url, id))
+        return found ? 'some browsers load a file of another server' : 'browsers load another file first'
+      const file = findOutput(unmark(url, id), output.fileName, output.sourceOf)
+      if (!file) return 'file not found'
+      if (found) found.alternatives.push({ ...file, text: text.trim() })
+      else {
+        const [, icons] = [...this.#context.icons].find(([one]) => isMarkedFor(url, one)) ?? []
+        const knowsColors = isMarkedFor(url, COLOR_ID)
+        found = { ...file, text: text.trim(), icons, local, knowsColors, alternatives: [] }
+      }
+      // Without this, browsers never look at the next file.
+      if (!COLOR_TECH.test(text)) break
     }
-    return 'file not found'
+    return found ?? 'file not found'
   }
 
   /** The same font in other formats. Web views do not load them, but an app would contain them. */
@@ -357,19 +417,19 @@ function limitedWeights(font: SourceFont, { axes }: Settings): [min: number, max
 }
 
 interface NewFace {
-  /** The `url()` in `src`, with its format. */
-  file: string
+  /** The `url()` in `src`, with its format. Several ones for browsers that know other kinds of colors. */
+  files: string
   ranges: string | undefined
   weights: [min: number, max: number] | undefined
   local: string[]
 }
 
 /** Writes a rule again with another file. Descriptors that nothing changes stay as they are. */
-function writeFace(face: FontFace, src: Declaration, { file, ranges, weights, local }: NewFace): string {
+function writeFace(face: FontFace, src: Declaration, { files, ranges, weights, local }: NewFace): string {
   const body = replaceDeclarations(face.body, ({ start, property, value }) => {
     switch (property.toLowerCase()) {
       case 'src':
-        return start === src.start ? `src:${[...local, file].join(',')}` : ''
+        return start === src.start ? `src:${[...local, files].join(',')}` : ''
       case 'unicode-range':
         return ''
       case 'font-weight': {

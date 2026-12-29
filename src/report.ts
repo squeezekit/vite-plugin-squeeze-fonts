@@ -10,6 +10,7 @@ interface Entry {
   rest: number
   /** The path of the first file. */
   file?: string
+  isEmoji?: boolean | undefined
 }
 
 /** The new file of a font that a script loads. */
@@ -202,7 +203,10 @@ export class Report extends Messages {
       const { before } = entry ?? script!
       // In one piece, both get the same file.
       const more = script && script.file !== entry?.file ? script.bytes : 0
-      return [name, { before, first: (entry?.first ?? 0) + more, rest: entry?.rest ?? 0 }]
+      return [
+        name,
+        { before, first: (entry?.first ?? 0) + more, rest: entry?.rest ?? 0, isEmoji: entry?.isEmoji },
+      ]
     })
   }
 
@@ -255,9 +259,14 @@ export class Report extends Messages {
         const [before, first, rest] = [sum('before'), sum('first'), sum('rest')]
         const saved = Math.round((1 - first / before) * 100)
         const { created, cached } = this.counts
+        const kinds = [
+          'rare characters',
+          ...(this.#icons.size > 0 ? ['icons'] : []),
+          ...(entries.some(([, { isEmoji }]) => isEmoji) ? ['other emoji'] : []),
+        ]
         lines.push(
           `${count(entries.length, 'font')}, ${formatBytes(before)} -> ${formatBytes(first)} (-${saved}%)` +
-            `${rest > 0 ? `, and ${formatBytes(rest)} that only load with rare characters${this.#icons.size > 0 ? ' or icons' : ''}` : ''}, ` +
+            `${rest > 0 ? `, and ${formatBytes(rest)} that only load with ${kinds.join(' or ')}` : ''}, ` +
             `${created} created, ${cached} from cache`,
         )
       } else lines.push('no fonts optimized')

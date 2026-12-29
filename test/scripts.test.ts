@@ -1,5 +1,6 @@
 import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
+import type { Plugin } from 'vite'
 import { describe, expect, it } from 'vite-plus/test'
 import { openFont, toWoff2 } from '../src/font.ts'
 import type { FontOptions } from '../src/index.ts'
@@ -171,6 +172,40 @@ describe('a font that a script gives to the browser', () => {
     const kilobytes = `${(size / 1000).toFixed(1)} kB`
     expect(messages.join('\n')).toContain(`-> ${kilobytes} (`)
     expect(messages.join('\n')).toContain(`-> ${kilobytes}, also for a script`)
+  })
+})
+
+describe('a font that another plugin draws as a texture', () => {
+  const texture: Plugin = {
+    name: 'texture',
+    enforce: 'pre',
+    load: { filter: { id: /[?&]msdf/ }, handler: () => 'export default { texture: true }' },
+  }
+  const both = (query: string): string =>
+    `import letters from './test.ttf${query}'\nconsole.log(letters)\n${main()}`
+
+  it.each(['?msdf', '?size=64&msdf', '?characters=ascii&msdf=4'])(
+    'becomes WOFF2 for the script that also imports it with %s',
+    async (query) => {
+      for (const isFirst of [true, false]) {
+        const { build, messages } = await fixture(
+          site({ 'main.js': both(query) }),
+          { report: 'verbose' },
+          isFirst ? [texture] : [],
+        )
+        const output = await build(isFirst ? {} : { plugins: [texture] })
+        expect(fonts(output)).toEqual(['test.woff2'])
+        expect(await output.read(/\.js$/)).toContain('texture')
+        expect(messages.join('\n')).not.toContain('stays as it is')
+      }
+    },
+  )
+
+  it('stays as it is for an import that nobody knows', async () => {
+    const other: Plugin = { ...texture, load: () => undefined }
+    const { build, messages } = await fixture(site({ 'main.js': both('?url&msdfs') }), {}, [other])
+    await build()
+    expect(messages.join('\n')).toContain('test.ttf stays as it is')
   })
 })
 

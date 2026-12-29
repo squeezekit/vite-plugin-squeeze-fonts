@@ -10,9 +10,9 @@ import {
 } from '@squeezekit/core'
 import type { Plugin, ResolvedConfig, Rolldown } from 'vite'
 import type { Context } from './context.ts'
+import { FONT_FILE } from './imports.ts'
 import { NAME, defaultSettings, type ResolvedOptions, type Settings } from './options.ts'
 import type { Report } from './report.ts'
-import { FONT_FILE } from './stylesheets.ts'
 import { fontUses, type Goal } from './uses.ts'
 
 const FONT_ID = /\.(?:woff2?|ttf|otf)(?:$|\?)/i

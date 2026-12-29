@@ -4,7 +4,7 @@
 2. **Mark fonts.** While Vite compiles CSS, each font URL in `@font-face` gets a mark. It contains a fingerprint of the characters, icons and options, so that the CSS file gets a new name when they change.
 3. **Divide fonts.** HarfBuzz creates the first file and the rest. Ligatures, kerning and other features stay. When the first file would not be at least 10% and 2 kB smaller, the font stays in one file.
 4. **Write WOFF2.** Finished files go to a cache, so the next build is fast.
-5. **Change the CSS.** Each `@font-face` becomes two, with a `unicode-range` that tells browsers when to load which file. Then come the fallback fonts, and their names are added to `font-family` and to variables such as `--font-sans`.
+5. **Change the CSS.** Each `@font-face` becomes two, or more for [emoji](#emoji-and-fonts-with-colors), with a `unicode-range` that tells browsers when to load which file. Then come the fallback fonts, and their names are added to `font-family` and to variables such as `--font-sans`.
 
 ## What to know
 
@@ -21,13 +21,15 @@ context.fillText(userName, 0, 24)
 
 **Accents.** `ñ` can also be written as `n` and a tilde of its own. Chrome shows both in the same way. Safari puts them together itself, as it does with the original font, and can use another font for some letters.
 
-**Fonts that stay as they are.** Color fonts are not divided. Fonts whose settings forbid embedding or subsets are not changed at all. The report with [`report: 'verbose'`](options.md#report) says why.
+**Fonts that stay as they are.** Fonts whose settings forbid embedding or subsets are not changed at all. The report with [`report: 'verbose'`](options.md#report) says why.
 
 **Licenses of fonts.** The new files keep the copyright and license texts of the font. Some licenses forbid changed files, or changed files with the same name, called "Reserved Font Name" in the SIL Open Font License. Check the license, and use [`exclude`](options.md#exclude) if you must not change a font.
 
 **Original files.** The originals of fonts in stylesheets stay in the output, because a server or a script may still use them. Browsers do not load them. Only [`app`](options.md#app) removes them, unless a script, a stylesheet or an HTML file of the build still uses them.
 
 **Preload.** Links such as `<link rel="preload" as="font">` in HTML files point to the first file after a build. The plugin can also [add them](#preload-links).
+
+**Nuxt.** Nuxt writes the `<style>` of Vue components into the HTML, and fonts in there stay as they are. Put your `@font-face` rules into a stylesheet that you add to [`css`](https://nuxt.com/docs/api/nuxt-config#css), or turn this off with `features: { inlineStyles: false }`.
 
 ## Fonts in scripts
 
@@ -118,7 +120,37 @@ After a build, the plugin looks for names in the finished scripts and HTML files
 - **The CSS keeps its rules for all icons.** Only the font gets smaller.
 - **Material Symbols** has four axes. If all icons have the same weight and size, limit the [`axes`](options.md#axes) of this family as well. With 60 icons, `{ GRAD: 0, opsz: 24, wght: 400 }` made the font 11.5 kB instead of 70.7 kB.
 - **CSS modules** give classes other names. A font in a `.module.css` file keeps all icons.
-- **Icons with colors**, such as the two-tone icons of Material Icons, stay in one file.
+- **Icons with colors**, such as the two-tone icons of Material Icons, work like all others. With `icons: 'used'`, that font has 38.9 kB for 317 icons instead of 215.7 kB for all of them.
+
+## Emoji and fonts with colors
+
+Fonts with colors are divided like all others, and look the same afterwards. It does not matter how a font stores its colors: as layers and gradients (`COLR`), as pictures (`CBDT` and `sbix`) or as SVG.
+
+Fonts with emoji need more than two files. One emoji can consist of up to ten characters. `👩‍💻` is a woman, an invisible joiner and a computer, and browsers only show it as one picture when a single file has all three. So the plugin keeps everything together that begins with the same character:
+
+- **The first file** has the emoji that stand in your files.
+- **The others** have groups, such as emoji that people use often, flags, hands with their skin colors, and people. Browsers load a group when a page shows one of its emoji, for example in a message of a user. Text with digits, `©` or `™` in another font loads none of them.
+
+Measured in Edge, for a page that shows these emoji. All sizes are in kB:
+
+| Emoji on the page         | Noto Color Emoji, in your files | From a user | Twemoji, in your files | From a user |
+| ------------------------- | ------------------------------- | ----------- | ---------------------- | ----------- |
+| Before, for any emoji     | 1,999                           | 1,999       | 476                    | 476         |
+| `🎉`                      | 10                              | 73          | 3                      | 46          |
+| Ten that people use often | 16                              | 255         | 5                      | 79          |
+| `👩‍💻`                      | 97                              | 454         | 29                     | 140         |
+| `🇹🇷`                      | 85                              | 708         | 10                     | 76          |
+| All emoji, one by one     | 2,145                           | 2,145       | 475                    | 475         |
+
+What to know:
+
+- **Pages with all emoji**, such as a picker, load all files, and these can be 7% larger than one. Set `characters: 'all'` for this family in [`families`](options.md#families). A list of all emoji in your code does not put them into the first file.
+- **`characters: 'used'`** removes every emoji that is not in your files. Never use it when people can write their own text.
+- **Files for different browsers.** A rule can name several fonts with `tech(color-COLRv1)` and `tech(color-SVG)`. All of them are divided in the same way. They need the same characters.
+- **The first build takes longer.** Noto Color Emoji with both kinds of colors needs 10 to 30 seconds. After that, the files come from the cache.
+- **Safari and couples.** In fonts such as Twemoji and OpenMoji, a couple with skin colors becomes two people and a heart when the invisible `U+FE0F` behind the heart is missing, and the first file has one of the people. Keyboards normally write it.
+
+**When such a font stays in one file**, the report with [`report: 'verbose'`](options.md#report) says why. For example, the plugin does not know how the font joins its emoji, or another plugin adds the `@font-face` rule while Vite reads the CSS.
 
 ## Preload links
 
