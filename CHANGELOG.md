@@ -2,7 +2,7 @@
 
 This project follows [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 0.4.0
 
 - Adds [`app`](docs/options.md#app) for mobile apps, for example with Capacitor. Each font becomes one file with all of its characters, and originals that nothing uses any more are left out
 - Adds [`preload`](docs/options.md#preload), which writes `<link rel="preload">` for the fonts that the first view of a page needs. It is off by default

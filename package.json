@@ -1,6 +1,6 @@
 {
   "name": "@squeezekit/vite-plugin-squeeze-fonts",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Vite plugin that makes web fonts smaller at build time: WOFF2, the characters a site needs first, and fallback fonts that do not move the page.",
   "keywords": [
     "fallback-font",
@@ -57,7 +57,7 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@squeezekit/core": "^0.3.0",
+    "@squeezekit/core": "^0.3.1",
     "entities": "^9.0.0",
     "harfbuzzjs": "^1.6.4",
     "ignore": "^7.0.18",
@@ -67,7 +67,7 @@
   "devDependencies": {
     "@fontsource-variable/besley": "^5.3.1",
     "@fontsource-variable/schibsted-grotesk": "^5.3.1",
-    "@squeezekit/vite-plugin-squeeze-images": "^0.3.0",
+    "@squeezekit/vite-plugin-squeeze-images": "^0.4.0",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^26.6.12",
     "cldr-core": "^49.1.0",
