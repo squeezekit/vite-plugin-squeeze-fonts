@@ -253,7 +253,9 @@ describe('fonts for text with colors', () => {
 
   it('are found with a whole path', async () => {
     const { build, root } = await fixture(files())
-    await writeFile(path.join(root, 'app.css'), face('Test', path.join(root, 'test.ttf')))
+    // In CSS, `\\` starts an escape.
+    const file = path.join(root, 'test.ttf').replaceAll(path.sep, '/')
+    await writeFile(path.join(root, 'app.css'), face('Test', file))
     expect(await facesOf(await build())).toHaveLength(2)
   })
 
